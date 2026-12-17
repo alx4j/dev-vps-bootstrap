@@ -11,6 +11,10 @@ on:
         description: Server hostname, IP address, or inventory name
         type: string
         required: true
+      ssh_port:
+        description: Existing SSH port (optional override)
+        type: string
+        required: false
       user_public_key:
         description: Public SSH key to add to this account
         type: string

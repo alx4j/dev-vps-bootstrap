@@ -1,0 +1,189 @@
+name: Initialize VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_address:
+        description: Server hostname, IP address, or inventory alias
+        type: string
+        required: true
+      ssh_port:
+        description: Existing SSH port (optional override)
+        type: string
+        required: false
+      bootstrap_user:
+        description: Initial administrator from the VPS provider
+        type: string
+        default: debian
+        required: true
+      sudo_user:
+        description: Permanent development account
+        type: string
+        default: dev
+        required: true
+      host_fingerprint:
+        description: Verified SHA256 Ed25519 host fingerprint from the provider console
+        type: string
+        required: true
+      user_public_key:
+        description: Optional personal OpenSSH public key
+        type: string
+        required: false
+      previous_host_fingerprint:
+        description: Only after reinstall, confirm the previous SHA256 host fingerprint
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ansible-deployment
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: development
+    outputs:
+      started: ${{ steps.start.outputs.time }}
+      address: ${{ steps.scan.outputs.address }}
+      user: ${{ steps.scan.outputs.user }}
+      port: ${{ steps.scan.outputs.port }}
+      verified: ${{ steps.scan.outputs.verified }}
+      existing: ${{ steps.scan.outputs.existing }}
+      digest: ${{ steps.scan.outputs.digest }}
+    steps:
+      - name: Record the cutoff for temporary secret updates
+        id: start
+        run: echo "time=$(date -u +%FT%TZ)" >> "$GITHUB_OUTPUT"
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - &setup
+        name: Install pinned Ansible dependencies
+        run: scripts/setup
+      - name: Validate playbooks before changing access
+        run: scripts/check
+      - name: Check inputs, existing key and host fingerprint
+        id: scan
+        env:
+          DEPLOY_SSH_PORT: ${{ vars.ANSIBLE_SSH_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.ANSIBLE_KNOWN_HOSTS }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+          LEGACY_KEY: ${{ secrets.SUDO_PRIVATE_KEY != '' && 'present' || '' }}
+          SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD != '' && 'present' || '' }}
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          python3 scripts/github-deploy.py --resolve
+
+  prepare:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: bootstrap
+    outputs:
+      version: ${{ steps.settings.outputs.version }}
+      key: ${{ steps.settings.outputs.key }}
+      hosts: ${{ steps.settings.outputs.hosts }}
+    steps:
+      - *checkout
+      - name: Prepare the shared key and verified known hosts
+        id: settings
+        env:
+          GH_BOOTSTRAP_TOKEN: ${{ secrets.GH_BOOTSTRAP_TOKEN }}
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          STARTED: ${{ needs.resolve.outputs.started }}
+          EXISTING_KEY: ${{ needs.resolve.outputs.existing }}
+          HOSTS_DIGEST: ${{ needs.resolve.outputs.digest }}
+          PREVIOUS: ${{ inputs.previous_host_fingerprint }}
+        run: python3 scripts/vps_settings.py prepare
+
+  initialize:
+    needs: [resolve, prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: development
+    outputs:
+      used: ${{ steps.access.outputs.used }}
+      account: ${{ steps.access.outputs.account }}
+      lock: ${{ steps.access.outputs.lock }}
+      personal: ${{ steps.access.outputs.personal }}
+      ssh: ${{ steps.access.outputs.ssh }}
+      sudo: ${{ steps.access.outputs.sudo }}
+      error: ${{ steps.access.outputs.error }}
+    steps:
+      - *checkout
+      - *python
+      - *setup
+      - name: Establish and verify independent key and sudo access
+        id: access
+        env:
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          DEPLOY_SSH_PORT: ${{ needs.resolve.outputs.port }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+          SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
+          BOOTSTRAP_PASSWORD: ${{ needs.prepare.outputs.version != '' && secrets.BOOTSTRAP_PASSWORD || '' }}
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          python3 scripts/github-deploy.py --initialize
+
+  cleanup:
+    needs: [prepare, initialize]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.initialize.outputs.used == 'true' && needs.initialize.outputs.lock == 'Locked'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: bootstrap
+    steps:
+      - *checkout
+      - name: Delete only the temporary secret used for this handoff
+        env:
+          GH_BOOTSTRAP_TOKEN: ${{ secrets.GH_BOOTSTRAP_TOKEN }}
+          PASSWORD_VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/vps_settings.py cleanup
+
+  deploy:
+    needs: [resolve, initialize, cleanup]
+    if: >-
+      !cancelled() && needs.initialize.result == 'success' && needs.initialize.outputs.lock != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: development
+    steps:
+      - *checkout
+      - *python
+      - *setup
+      - name: Configure the selected server through existing access
+        env:
+          PROJECTS_DIR: ${{ vars.PROJECTS_DIR }}
+          PROJECTS_TOPIC: ${{ vars.PROJECTS_TOPIC }}
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          DEPLOY_SSH_PORT: ${{ needs.resolve.outputs.port }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+          SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          export PATH="$PWD/.venv/bin:$PATH"
+          python3 scripts/github-deploy.py --initialized-deploy
+
+  summary:
+    needs: [resolve, prepare, initialize, cleanup, deploy]
+    if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - *checkout
+      - name: Summarize access and deployment separately
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          PERSONAL: ${{ inputs.user_public_key != '' }}
+        run: python3 scripts/initialize-summary.py

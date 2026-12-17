@@ -23,7 +23,7 @@ Set `agent_toolkit_owner` to the authenticated GitHub user. By default the role 
 
 ## 2. Install and use the toolkit
 
-Run **Bootstrap VPS**, then start a new Codex session to load the global instructions. Each run updates the managed checkout from `main`, registers its local marketplace, and installs missing, changed, or disabled packages. Package contents are checked even when the version number is unchanged.
+Run **Deploy VPS**, then start a new Codex session to load the global instructions. Each run updates the managed checkout from `main`, registers its local marketplace, and installs missing, changed, or disabled packages. Package contents are checked even when the version number is unchanged.
 
 | Location | What belongs there |
 | --- | --- |
@@ -38,13 +38,13 @@ The `common` plugin supplies the Doppler skill. Ansible supplies the local crede
 
 1. Edit the skill, script, manifest, or global instructions in your **editable checkout**.
 2. Test the packaged changes with a local marketplace in a separate Codex home. Bump the affected plugin's version in both manifests and merge the toolkit PR.
-3. Rerun **Bootstrap VPS** or wait for a validated merge to this bootstrap repository's `main`. A toolkit merge alone starts no deployment.
+3. Rerun **Deploy VPS** or wait for a validated merge to this bootstrap repository's `main`. A toolkit merge alone starts no deployment.
 4. Start a new Codex session to use the updated instructions.
 
 ## Existing installations
 
 After all selected plugins install successfully, Ansible backs up an existing `AGENTS.md` and the old standalone `~/.codex/skills/doppler-secrets` under `~/.local/share/agent-toolkit-backups/`. The run reports the backup paths. Then it links the toolkit instructions. An existing nonempty `AGENTS.override.md` still takes precedence and produces a warning.
 
-If the first clone is interrupted, rerun **Bootstrap VPS**. The checkout appears at its final path only after it has its ownership marker. If an existing checkout has local edits, unpushed commits, a different branch, or no ownership marker, inspect it before rerunning. Move work you want to keep into the editable checkout. A marketplace registered to another source also needs to be resolved before installation proceeds.
+If the first clone is interrupted, rerun **Deploy VPS**. The checkout appears at its final path only after it has its ownership marker. If an existing checkout has local edits, unpushed commits, a different branch, or no ownership marker, inspect it before rerunning. Move work you want to keep into the editable checkout. A marketplace registered to another source also needs to be resolved before installation proceeds.
 
 Removing a plugin from inventory stops managing it. Disabling the role leaves installed packages and links in place. To supply independent instructions, set `agent_toolkit_manage_instructions: false` before setting `dev_host_codex_instructions_source`. Removing a project topic affects only the editable clone. Check mode skips cloning and installation.

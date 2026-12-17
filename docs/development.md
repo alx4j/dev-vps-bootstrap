@@ -42,6 +42,12 @@ The examples select the inventory alias `dev01`. Substitute yours throughout. Ke
 
 4. **Start a fresh SSH session** using the development account and complete [account onboarding](first-login.md).
 
+## GitHub Actions entry points
+
+`scripts/github-deploy.py --resolve` reads one inventory target and verifies the console fingerprint. Only `scripts/vps_settings.py prepare` and `cleanup` run with the environment-management token. The next development job starts after preparation so it can read a newly generated key. It uses the verified host line directly. `--initialize` probes `access.yml` and permits initial login only on an explicit public-key rejection. A password bootstrap records the real login and UID. A fresh key login must pass both identity checks and complete the recorded lock before cleanup.
+
+The default entry point and `--initialized-deploy` share the key-only deploy path. `--update-inventory` checks each registered server independently. `--upload-public-key` uses the same fingerprint-based personal key tasks as initialization. Keep setup and installation in one workflow concurrency group. Dispatching a second workflow and waiting for it while holding that group would block progress.
+
 ## Verification
 
 Run `scripts/check` from the repository root after `scripts/setup`. Choose integration tests according to what changed.
@@ -65,7 +71,7 @@ podman run --rm -v "$PWD:/repo:ro" --workdir /repo docker.io/rhysd/actionlint:1.
 
 The [validation workflow](../.github/workflows/validate.yml) runs three jobs in parallel on PRs and pushes to `main`. The final `validate` job requires all three to pass.
 
-- **Controller checks** cover access failures, credential cleanup, inventory selection, workflow inputs, and failure reporting. Unit tests use temporary repositories and synthetic API responses for discovery, checkout retention after topic changes, and recovery of older archives.
+- **Controller checks** cover access failures, credential cleanup, inventory selection, workflow inputs, and failure reporting. Settings tests mock GitHub and run OpenSSH against local keys. They exercise ambiguous API responses, partial writes, host replacement and secret version checks. Unit tests use temporary repositories and synthetic API responses for discovery, checkout retention after topic changes, and recovery of older archives.
 - **SSH container** tests the bootstrap-to-development-account transition over loopback SSH. Incorrect passwords or host keys fail. An automatic inventory run skips an inaccessible server and still updates an accessible one.
 - **Full host and tools** bootstraps the VM, checks the working host, then applies again and requires zero changes. It checks service restart times, compiles example programs, verifies Herdr through noninteractive SSH, and exercises plugins with local fixtures. The Doppler tests cover encrypted storage, caller permissions, rotation, and restart using a synthetic token.
 

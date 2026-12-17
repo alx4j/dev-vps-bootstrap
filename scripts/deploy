@@ -17,6 +17,7 @@ if [[ "$DEPLOY_PLAYBOOK" != site ]]; then
   unset DOPPLER_TOKEN
 fi
 unset DEPLOY_DOPPLER_TOKEN
+unset BOOTSTRAP_PASSWORD GH_BOOTSTRAP_TOKEN
 [[ "${DEPLOY_HOST:-}" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'Select one exact inventory hostname.'
 [[ -n "${DEPLOY_INVENTORY:-}" ]] || fail 'Supply DEPLOY_INVENTORY through the deployment adapter.'
 [[ -n "${DEPLOY_KNOWN_HOSTS:-}" ]] || fail 'Set the verified ANSIBLE_KNOWN_HOSTS environment variable in GitHub.'
@@ -53,7 +54,7 @@ export ANSIBLE_RETRY_FILES_ENABLED=False
 mkdir "$deployment_dir/control"
 export ANSIBLE_SSH_CONTROL_PATH_DIR="$deployment_dir/control"
 
-ssh_options="-o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+ssh_options="-o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 ssh_options+=" -o UserKnownHostsFile=\"$deployment_dir/known_hosts\""
 ssh_options+=" -o GlobalKnownHostsFile=/dev/null -o KbdInteractiveAuthentication=no"
 # Only this adapter knows which authentication method the connection will use.
@@ -71,7 +72,7 @@ else
   ssh-keygen -y -P '' -f "$deployment_dir/id" > /dev/null 2>&1 \
     || fail 'The deployment SSH key is invalid or encrypted; provide a dedicated automation key.'
   authentication=(--private-key "$deployment_dir/id")
-  if [[ "$DEPLOY_PLAYBOOK" == site ]]; then
+  if [[ "$DEPLOY_PLAYBOOK" == site || ( "$DEPLOY_PLAYBOOK" == access && -n "${DEPLOY_FINISH_HANDOFF:-}" ) ]]; then
     finish_password=true
   fi
   ssh_options+=" -o BatchMode=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no"

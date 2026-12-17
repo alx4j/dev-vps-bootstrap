@@ -35,4 +35,4 @@ These diagnostics cannot establish application authentication. On failure, repor
 
 The root-managed service holds the bootstrap token in a systemd runtime credential. Use a read-only token scoped to the appropriate Doppler config. Any process running as the configured development account can request ordinary names in that config. Selection limits each fetch. Root and processes running as the development account remain trusted.
 
-Ansible owns this skill package. Private profiles outside the package stay in place and the wrapper uses the local service. Rotate `DOPPLER_TOKEN` in GitHub's `development` environment and rerun **Bootstrap VPS**. Keep credential files and secret values out of diagnostics.
+Ansible owns this skill package. Private profiles outside the package stay in place and the wrapper uses the local service. Rotate `DOPPLER_TOKEN` in GitHub's `development` environment and rerun **Deploy VPS**. Keep credential files and secret values out of diagnostics.

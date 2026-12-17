@@ -27,7 +27,7 @@ New clones use SSH and a pinned GitHub host key. Each clone's `core.sshCommand` 
 
 ## 2. Run sync and open a workspace
 
-1. Run **Bootstrap VPS** or wait for a validated `main` update. Editing a topic alone does not start a run.
+1. Run **Deploy VPS** or wait for a validated `main` update. Editing a topic alone does not start a run.
 2. Read the workflow results for cloned, kept, restored, and skipped projects. The `herdr` result names the session and the workspaces it created or kept.
 3. SSH in as the development user and run `herdr`. Select a workspace to open its checkout. Start `codex` or a build when you're ready. [Using workspaces](herdr.md)
 

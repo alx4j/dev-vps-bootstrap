@@ -30,6 +30,6 @@ Find the exact pins in the [host defaults](../roles/dev_host/defaults/main.yml) 
 1. Edit the pins on a branch, then run `scripts/setup` and `scripts/check`.
 2. For a host tool change, run `scripts/test-tools-container`. It checks real installs, command lookup, builds, repair of an incomplete Go installation, and the second playbook run. [Verification guide](development.md#verification)
 3. Open a PR and review the results, including the hosted VM run. The VM applies the configuration twice and checks that services stay running on the second pass.
-4. Merge when `validate` passes. Watch **Bootstrap VPS** after validation on `main` and read the status of each server. Use a manual run for first setup or a single-server rerun. [Read the job summary](github-deployment.md#3-apply-later-changes)
+4. Merge when `validate` passes. Watch **Deploy VPS** after validation on `main` and read the status of each server. Use **Initialize VPS** for first setup and **Deploy VPS** for a single-server rerun. [Read the job summary](github-deployment.md#3-apply-later-changes)
 
 Go and SDKMAN upgrades keep older installation directories. Existing project version files and unrelated SSH keys retain their ownership. To switch the running Herdr server to its new binary, finish any active work before restarting the session. [Herdr upgrades](herdr.md#versions)

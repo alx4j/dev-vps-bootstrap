@@ -11,6 +11,7 @@
       - ansible_facts.getent_passwd[dev_host_user] != none or dev_host_passwordless_sudo or dev_host_password_hash | length > 0
     fail_msg: A new account needs SUDO_PASSWORD_HASH from your secret provider or an explicit passwordless-sudo choice.
   no_log: true
+  diff: false
 
 - name: Validate an optional password hash
   ansible.builtin.assert:
@@ -18,6 +19,11 @@
       - dev_host_password_hash | length == 0 or dev_host_password_hash is match('^\$(6|y)\$')
     fail_msg: Supply a SHA-512 crypt or yescrypt hash, never a plaintext password.
   no_log: true
+  diff: false
+
+- name: Remember whether this run will create the development account
+  ansible.builtin.set_fact:
+    dev_host_account_new: "{{ ansible_facts.getent_passwd[dev_host_user] == none }}"
 
 - name: Ensure the development primary group exists
   ansible.builtin.group:
@@ -38,6 +44,7 @@
     password: "{{ dev_host_password_hash if dev_host_password_hash | length > 0 else omit }}"
     update_password: on_create
   no_log: true
+  diff: false
 
 - name: Prepare the development account's private SSH directory
   become: true
@@ -57,6 +64,12 @@
     state: present
     exclusive: false
 
+- name: Authorize the optional personal key without changing existing key restrictions
+  become: true
+  become_user: "{{ dev_host_user }}"
+  ansible.builtin.import_tasks: personal_key.yml
+  when: user_key_fingerprint is defined
+
 - name: Configure explicitly requested passwordless sudo
   when: dev_host_passwordless_sudo
   ansible.builtin.copy:
@@ -72,3 +85,8 @@
   ansible.builtin.file:
     path: "/etc/sudoers.d/90-{{ dev_host_user }}-ansible"
     state: absent
+
+- name: Report a newly created development account
+  ansible.builtin.debug:
+    msg: Development account created
+  when: dev_host_account_new

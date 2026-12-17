@@ -10,3 +10,28 @@
       ansible.builtin.import_role:
         name: dev_host
         tasks_from: access
+
+    - name: Authorize a personal key on an existing account
+      become: false
+      ansible.builtin.import_role:
+        name: dev_host
+        tasks_from: personal_key
+      when:
+        - user_key_fingerprint is defined
+        - lookup('ansible.builtin.env', 'DEPLOY_FINISH_HANDOFF') == 'true'
+
+    - name: Retire any recorded initial password after the verified login
+      ansible.builtin.import_role:
+        name: dev_host
+        tasks_from: finish_bootstrap_password
+      when: dev_host_finish_bootstrap_password | default(false) | bool
+
+    - name: Require a completed password handoff before secret cleanup
+      ansible.builtin.assert:
+        that: dev_host_locked_password is changed
+      when: lookup('ansible.builtin.env', 'DEPLOY_FINISH_HANDOFF') == 'required'
+
+    - name: Report a completed password handoff
+      ansible.builtin.debug:
+        msg: "{{ 'Pending password locked' if dev_host_locked_password is changed else 'No pending handoff' }}"
+      when: dev_host_finish_bootstrap_password | default(false) | bool
