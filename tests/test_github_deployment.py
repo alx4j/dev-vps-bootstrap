@@ -16,6 +16,8 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import vps_settings
 PUBLIC_KEY = "ssh-ed25519 " + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(range(32))).decode()
 SPEC = importlib.util.spec_from_file_location("github_deploy", ROOT / "scripts/github-deploy.py")
 DEPLOY = importlib.util.module_from_spec(SPEC)
@@ -27,7 +29,7 @@ class GitHubDeploymentTests(unittest.TestCase):
         self.event = {"inputs": {
             "server_address": "192.0.2.10",
             "sudo_user": "deploymenttest",
-            "bootstrap_user": "ubuntu", "bootstrap_password": "initial password placeholder",
+            "bootstrap_user": "ubuntu",
         }}
         self.env = {
             "SUDO_PASSWORD": "development password placeholder",
@@ -137,7 +139,6 @@ class GitHubDeploymentTests(unittest.TestCase):
 
     def test_missing_bootstrap_fields_keep_root_as_the_initial_account(self):
         del self.event["inputs"]["bootstrap_user"]
-        del self.event["inputs"]["bootstrap_password"]
         del self.event["inputs"]["sudo_user"]
         env = DEPLOY.prepare_environment(self.event, self.env)
         self.assertNotIn("DEPLOY_BOOTSTRAP_PASSWORD", env)
@@ -155,18 +156,20 @@ class GitHubDeploymentTests(unittest.TestCase):
 
     def test_personal_key_is_added_separately_and_deduplicated_by_key_material(self):
         self.event["inputs"]["user_public_key"] = PUBLIC_KEY + " workstation\n"
-        for runner_key, expected in (("ssh-ed25519 runner", ["ssh-ed25519 runner", PUBLIC_KEY]),
-                                     (PUBLIC_KEY + " runner", [PUBLIC_KEY + " runner"])):
+        for runner_key in ("ssh-ed25519 runner", PUBLIC_KEY + " runner"):
             self.key.return_value = runner_key
             env = DEPLOY.prepare_environment(self.event, self.env)
             host = json.loads(env["DEPLOY_INVENTORY"])["all"]["children"]["development"]["hosts"]["dev01"]
-            self.assertEqual(host["dev_host_authorized_keys"], expected)
+            self.assertEqual(host["dev_host_authorized_keys"], [runner_key])
+            self.assertEqual(host["user_public_key"], PUBLIC_KEY)
+            self.assertEqual(host["user_key_fingerprint"], vps_settings.fingerprint(PUBLIC_KEY))
 
     def test_password_handoff_requires_separate_accounts_and_passwords(self):
-        for inputs in ({"bootstrap_user": self.event["inputs"]["sudo_user"]},
-                       {"bootstrap_password": self.env["SUDO_PASSWORD"]}):
-            with self.subTest(field=next(iter(inputs))), self.assertRaises(ValueError):
-                DEPLOY.prepare_environment({"inputs": {**self.event["inputs"], **inputs}}, self.env)
+        for admin, password in (("dev", "initial"), ("root", self.env["SUDO_PASSWORD"]),
+                                ("root", " padded "), ("root", "bad\0value"), ("root", "bad\nline")):
+            with self.subTest(admin=admin), self.assertRaises(ValueError):
+                DEPLOY.bootstrap_credentials({"ANSIBLE_BECOME_PASS": self.env["SUDO_PASSWORD"]}, password, admin, "dev")
+        self.hash.assert_not_called()
         self.key.assert_not_called()
 
     def test_rejects_unsafe_or_malformed_inputs_before_key_processing(self):
@@ -223,6 +226,17 @@ class InventoryLoadingTests(unittest.TestCase):
 
 
 class InventoryTargetTests(unittest.TestCase):
+    def test_port_precedence_and_no_global_port_mutation(self):
+        environment = {"DEPLOY_SSH_PORT": "2222"}
+        inventory = {"ansible_port": 2223}
+        self.assertEqual(DEPLOY.target_port({"ssh_port": "65535"}, inventory, environment), 65535)
+        self.assertEqual(DEPLOY.target_port({"ssh_port": ""}, inventory, environment), 2223)
+        self.assertEqual(DEPLOY.target_port({}, {}, environment), 2222)
+        self.assertEqual(DEPLOY.target_port({}, {}, {}), 22)
+        for value in ("0", "65536", "22 -v", "22\n", "2_2", "+22"):
+            with self.assertRaises(ValueError):
+                DEPLOY.target_port({"ssh_port": value}, inventory, environment)
+
     def test_registered_alias_resolves_address_and_unlisted_server_is_allowed(self):
         inventory = {
             "development": {"hosts": ["alice@first.example.com"]},
@@ -248,9 +262,8 @@ class InventoryTargetTests(unittest.TestCase):
             targets = DEPLOY.inventory_targets({"development": {"hosts": [entry]}})
             self.assertEqual(targets[entry], (address, {"ansible_host": address, "sudo_user": "operator"}))
 
-    def test_manual_setup_uses_only_credentials_from_the_form(self):
-        event = {"inputs": {"server_address": "first.example.com", "bootstrap_user": "debian",
-                            "bootstrap_password": "manual password placeholder"}}
+    def test_manual_deploy_does_not_pass_initial_credentials(self):
+        event = {"inputs": {"server_address": "first.example.com", "sudo_user": "dev"}}
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "event.json"
             path.write_text(json.dumps(event))
@@ -260,10 +273,10 @@ class InventoryTargetTests(unittest.TestCase):
                     patch.object(DEPLOY, "prepare_inventory_environment", return_value={"PATH": "/usr/bin"}) as prepare, \
                     patch.object(DEPLOY, "configure_server", return_value=0) as configure:
                 self.assertEqual(DEPLOY.main(), 0)
-                configure.assert_called_once_with({"PATH": "/usr/bin"}, "manual password placeholder")
-                self.assertEqual(prepare.call_args.args[:2], ("first.example.com", {"ansible_host": "192.0.2.20"}))
+                configure.assert_called_once_with({"PATH": "/usr/bin"})
+                self.assertEqual(prepare.call_args.args[:2], ("first.example.com", {"ansible_host": "192.0.2.20", "ansible_port": 22}))
                 inputs = prepare.call_args.kwargs["inputs"]
-                self.assertEqual(inputs["bootstrap_user"], "debian")
+                self.assertNotIn("bootstrap_user", inputs)
 
 
 class PublicKeyUploadTests(unittest.TestCase):
@@ -307,8 +320,8 @@ class PublicKeyUploadTests(unittest.TestCase):
         triggers = workflow.get("on", workflow.get(True))
         self.assertEqual(list(triggers), ["workflow_dispatch"])
         fields = triggers["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(fields), set(self.inputs))
-        self.assertTrue(all(field["required"] for field in fields.values()))
+        self.assertEqual(set(fields), set(self.inputs) | {"ssh_port"})
+        self.assertEqual({name for name, field in fields.items() if field["required"]}, set(self.inputs))
         job = workflow["jobs"]["upload"]
         self.assertEqual(job["environment"], "development")
         upload = job["steps"][-1]
@@ -363,7 +376,7 @@ class InventoryUpdateTests(unittest.TestCase):
                 self.assertEqual(calls, [("first.example.com", "access"), ("second.example.com", "access"),
                                          ("second.example.com", "site")])
         self.assertIn("::warning::Skipped alice@first.example.com", self.output.getvalue())
-        self.assertIn("run Bootstrap VPS manually", self.output.getvalue())
+        self.assertIn("run Initialize VPS manually", self.output.getvalue())
 
     def test_ready_servers_use_only_development_access_and_preserve_host_settings(self):
         status, calls, details = self.update([0, 0, 0, 0])
@@ -474,15 +487,32 @@ class SetupSequenceTests(unittest.TestCase):
         self.hash = patch.object(DEPLOY, "password_hash", return_value="$6$hash-placeholder").start()
 
     def configure(self, statuses, initial_password="initial password placeholder", **options):
-        results = [subprocess.CompletedProcess([], status, "probe diagnostics\n", "") for status in statuses]
-        with patch.object(DEPLOY, "run_playbook", side_effect=results) as run:
-            status = DEPLOY.configure_server(self.env, initial_password, **options)
+        diagnostic = options.get("diagnostic", "Permission denied (publickey,password).")
+        results = [subprocess.CompletedProcess([], status, diagnostic if status == 4 else "probe diagnostics", "")
+                   for status in statuses]
+        with patch.object(DEPLOY, "run_playbook", side_effect=results) as run, patch.object(DEPLOY, "output"):
+            status = DEPLOY.initialize_access(self.env, initial_password, {"bootstrap_user": "debian", "sudo_user": "dev"})
         return status, run.call_args_list
+
+    def test_transport_and_host_errors_cannot_trigger_password_login(self):
+        for error in ("Host key verification failed.", "Connection refused", "Connection timed out", "DNS error"):
+            status, calls = self.configure([4], diagnostic=error)
+            self.assertEqual(status, 4)
+            self.assertEqual(len(calls), 1)
+        self.hash.assert_not_called()
+
+    def test_manual_deploy_never_attempts_bootstrap(self):
+        for status in (0, 2, 4):
+            results = [subprocess.CompletedProcess([], status, "Permission denied (publickey).", ""),
+                       subprocess.CompletedProcess([], 0)]
+            with patch.object(DEPLOY, "run_playbook", side_effect=results) as run:
+                self.assertEqual(DEPLOY.configure_server(self.env), status)
+                self.assertEqual([call.args[1] for call in run.call_args_list], ["access"] if status else ["access", "site"])
 
     def test_new_server_switches_credentials_before_configuration(self):
         status, calls = self.configure([4, 0, 0])
         self.assertEqual(status, 0)
-        self.assertEqual([call.args[1] for call in calls], ["access", "bootstrap", "site"])
+        self.assertEqual([call.args[1] for call in calls], ["access", "bootstrap", "access"])
         self.assertTrue(calls[0].kwargs["capture_output"])
         bootstrap = calls[1].args[0]
         self.assertEqual(bootstrap["DEPLOY_BOOTSTRAP_PASSWORD"], "initial password placeholder")
@@ -496,15 +526,15 @@ class SetupSequenceTests(unittest.TestCase):
         self.assertNotIn("password placeholder", self.output.getvalue() + self.errors.getvalue())
 
     def test_existing_access_skips_bootstrap_even_with_stale_initial_password(self):
-        status, calls = self.configure([0, 0], initial_password="obsolete initial password")
+        status, calls = self.configure([0], initial_password="obsolete initial password")
         self.assertEqual(status, 0)
-        self.assertEqual([call.args[1] for call in calls], ["access", "site"])
+        self.assertEqual([call.args[1] for call in calls], ["access"])
         self.hash.assert_not_called()
 
     def test_existing_access_does_not_require_an_initial_password(self):
-        status, calls = self.configure([0, 0], initial_password="")
+        status, calls = self.configure([0], initial_password="")
         self.assertEqual(status, 0)
-        self.assertEqual([call.args[1] for call in calls], ["access", "site"])
+        self.assertEqual([call.args[1] for call in calls], ["access"])
         self.hash.assert_not_called()
 
     def test_sudo_and_validation_failures_stop_without_bootstrap(self):
@@ -524,7 +554,7 @@ class SetupSequenceTests(unittest.TestCase):
     def test_configuration_failure_is_propagated(self):
         status, calls = self.configure([4, 0, 2])
         self.assertEqual(status, 2)
-        self.assertEqual([call.args[1] for call in calls], ["access", "bootstrap", "site"])
+        self.assertEqual([call.args[1] for call in calls], ["access", "bootstrap", "access"])
 
     def test_initial_key_access_is_supported_without_a_password(self):
         status, calls = self.configure([4, 0, 0], initial_password="")
@@ -570,7 +600,7 @@ class CredentialPreparationTests(unittest.TestCase):
                     patch.object(DEPLOY, "prepare_inventory_environment", return_value={"PATH": "/usr/bin"}), \
                     patch.object(DEPLOY, "configure_server", return_value=4) as configure:
                 self.assertEqual(DEPLOY.main(), 4)
-                configure.assert_called_once_with({"PATH": "/usr/bin"}, "")
+                configure.assert_called_once_with({"PATH": "/usr/bin"})
 
     def test_removed_maintenance_argument_cannot_trigger_server_setup(self):
         result = subprocess.run(
@@ -582,6 +612,25 @@ class CredentialPreparationTests(unittest.TestCase):
 
 
 class WorkflowMaskingTests(unittest.TestCase):
+    def test_summary_separates_successful_access_from_installation_failure(self):
+        jobs = {"resolve": {"outputs": {"address": "demo.example", "user": "dev", "port": "22",
+                                        "verified": "never-display-host-line"}},
+                "prepare": {"outputs": {"key": "Generated", "hosts": "Added", "version": "never-display-version"}},
+                "initialize": {"outputs": {"lock": "Locked", "account": "Created", "used": "true"},
+                               "result": "success"},
+                "cleanup": {"result": "success"}, "deploy": {"result": "failure"}}
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            subprocess.run([sys.executable, str(ROOT / "scripts/initialize-summary.py")], check=True,
+                           env={"PERSONAL": "false", "RESULTS": json.dumps(jobs), "GITHUB_STEP_SUMMARY": str(summary)})
+            report = summary.read_text()
+        self.assertIn("Access verified", report)
+        self.assertIn("retry Deploy VPS", report)
+        self.assertIn("Temporary secret cleanup | Deleted", report)
+        self.assertIn("Deployment result | Failure", report)
+        self.assertNotIn("never-display", report)
+
+
     def test_only_successful_main_push_validation_can_start_an_automatic_run(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))
@@ -642,20 +691,36 @@ class WorkflowMaskingTests(unittest.TestCase):
                 self.assertEqual(step["env"]["PROJECTS_DIR"], "${{ vars.PROJECTS_DIR }}")
                 self.assertEqual(step["env"]["PROJECTS_TOPIC"], "${{ vars.PROJECTS_TOPIC }}")
 
-    def test_first_step_masks_event_input_without_shell_interpolation(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
-        step = workflow["jobs"]["deploy"]["steps"][0]
-        self.assertNotIn("env", step)
-        self.assertNotIn("${{", step["run"])
-        password = "placeholder % ' $(false)\r\nsecond line"
-        with tempfile.TemporaryDirectory() as temporary:
-            event = Path(temporary) / "event.json"
-            event.write_text(json.dumps({"inputs": {"bootstrap_password": password}}))
-            result = subprocess.run(["bash", "-e", "-c", step["run"]], text=True, capture_output=True,
-                                    env={**os.environ, "GITHUB_EVENT_PATH": str(event)}, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(result.stdout, "::add-mask::placeholder %25 ' $(false)%0D%0Asecond line\n")
+    def test_password_is_never_an_event_field_or_interpolated_in_shell(self):
+        for name in ("deploy", "initialize"):
+            workflow = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
+            fields = workflow[True]["workflow_dispatch"]["inputs"]
+            self.assertNotIn("bootstrap_password", fields)
+            self.assertEqual("bootstrap_user" in fields, name == "initialize")
+            self.assertEqual(workflow["concurrency"], {"group": "ansible-deployment", "cancel-in-progress": False})
+            for job in workflow["jobs"].values():
+                for step in job["steps"]:
+                    self.assertNotIn("${{", step.get("run", ""))
+
+    def test_initialization_scopes_credentials_and_runs_only_on_default_branch(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/initialize.yml").read_text())
+        self.assertEqual(list(workflow[True]), ["workflow_dispatch"])
+        jobs = workflow["jobs"]
+        self.assertIn("repository.default_branch", jobs["resolve"]["if"])
+        self.assertEqual(jobs["initialize"]["needs"], ["resolve", "prepare"])
+        self.assertIn("needs.initialize.outputs.used == 'true'", jobs["cleanup"]["if"])
+        self.assertIn("needs.initialize.outputs.lock == 'Locked'", jobs["cleanup"]["if"])
+        for name, job in jobs.items():
+            settings = name in ("prepare", "cleanup")
+            self.assertEqual(job.get("environment") == "bootstrap", settings)
+            for step in job["steps"]:
+                body = json.dumps(step)
+                self.assertEqual("secrets.GH_BOOTSTRAP_TOKEN" in body, "vps_settings.py" in body)
+                self.assertEqual("secrets.BOOTSTRAP_PASSWORD" in body, step.get("id") == "access")
+                self.assertEqual("secrets.DOPPLER_TOKEN" in body, "--initialized-deploy" in body)
+                if settings:
+                    self.assertNotIn("secrets.ANSIBLE_SSH_PRIVATE_KEY", body)
+            self.assertNotIn("secrets.", json.dumps(job.get("outputs")))
 
 
 if __name__ == "__main__":

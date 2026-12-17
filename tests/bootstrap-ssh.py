@@ -68,6 +68,7 @@ def main():
         (root / "scripts").mkdir()
         shutil.copy2(source / "scripts/deploy", root / "scripts/deploy")
         shutil.copy2(source / "scripts/github-deploy.py", root / "scripts/github-deploy.py")
+        shutil.copy2(source / "scripts/vps_settings.py", root / "scripts/vps_settings.py")
         shutil.copy2(source / "access.yml", root / "access.yml")
         shutil.copy2(source / "upload-public-key.yml", root / "upload-public-key.yml")
         fixture = yaml.safe_load((source / "tests/fixtures/bootstrap-access.yml").read_text())
@@ -140,8 +141,10 @@ def main():
                 "DEPLOY_BOOTSTRAP_PASSWORD": password, "DEPLOY_SSH_PRIVATE_KEY": "",
             }
 
-            def deploy(expect_success=True, github=False, update=False, upload=False, **overrides):
+            def deploy(expect_success=True, github=False, update=False, upload=False, stage=None, **overrides):
                 command = ["python3", str(root / "scripts/github-deploy.py")] if github else [str(root / "scripts/deploy")]
+                if stage:
+                    command.append("--" + stage)
                 if update:
                     command.append("--update-inventory")
                 if upload:
@@ -188,6 +191,15 @@ def main():
             dev_hash = subprocess.check_output(
                 ["openssl", "passwd", "-6", "-stdin"], input=sudo_password + "\n", text=True,
             ).strip()
+            # Resume after account creation and before the first authorized key.
+            subprocess.run(["useradd", "-m", "-s", "/bin/bash", "bootstrapviaadmin"], check=True)
+            subprocess.run(["chpasswd"], input=f"bootstrapviaadmin:{sudo_password}\n", text=True,
+                           check=True, capture_output=True)
+            def existing_hash():
+                return next(line.split(":")[1] for line in Path("/etc/shadow").read_text().splitlines()
+                            if line.startswith("bootstrapviaadmin:"))
+
+            original_hash = existing_hash()
             env.update({
                 "SUDO_PASSWORD_HASH": dev_hash,
                 "DEPLOY_INVENTORY": json.dumps(inventory),
@@ -197,10 +209,15 @@ def main():
             output = deploy(False, DEPLOY_BOOTSTRAP_BECOME_PASSWORD="deliberately incorrect sudo password")
             assert "Incorrect sudo password" in output, output
             deploy()
+            assert existing_hash() == original_hash, "Bootstrap reset an existing password"
             output = deploy(False, DEPLOY_PLAYBOOK="site", DEPLOY_SSH_PRIVATE_KEY=private_key,
                             ANSIBLE_BECOME_PASS="deliberately incorrect development sudo password")
             assert "Incorrect sudo password" in output, output
             assert password_status("initialadmin") == "P", "A failed sudo check retired the initial password"
+            # Recover a recorded handoff in access.yml before running site.yml.
+            resumed = deploy(DEPLOY_PLAYBOOK="access", DEPLOY_FINISH_HANDOFF="true",
+                             DEPLOY_SSH_PRIVATE_KEY=private_key)
+            assert "Pending password locked" in resumed
             deploy(DEPLOY_PLAYBOOK="site", DEPLOY_SSH_PRIVATE_KEY=private_key)
 
             assert password_status("initialadmin") == "L"
@@ -216,7 +233,9 @@ def main():
                 },
             }}}}}))
             event = {"inputs": {"server_address": "testserver", "bootstrap_user": "secondadmin",
-                                "bootstrap_password": second_password, "sudo_user": sudo_user,
+                                "host_fingerprint": subprocess.check_output(
+                                    ["ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub", "-E", "sha256"],
+                                    text=True).split()[1], "sudo_user": sudo_user,
                                 "user_public_key": wrong_host_key}}
             event_file = root / "event.json"
             event_file.touch(mode=0o600)
@@ -225,6 +244,12 @@ def main():
                 "GITHUB_EVENT_PATH": str(event_file), "DEPLOY_SSH_PORT": str(port),
                 "DEPLOY_SSH_PRIVATE_KEY": private_key, "SUDO_PASSWORD": sudo_password,
             })
+            job_output = root / "job-output"
+            env.update(GITHUB_OUTPUT=str(job_output), BOOTSTRAP_PASSWORD=second_password)
+            deploy(github=True, stage="resolve")
+            verified = dict(line.split("=", 1) for line in job_output.read_text().splitlines())["verified"]
+            assert verified == f"[127.0.0.1]:{port} " + " ".join(host_key.split()[:2])
+            env["VERIFIED_HOST"] = verified
             host.update({"ansible_user": sudo_user, "dev_host_user": sudo_user})
             output = deploy(False, DEPLOY_PLAYBOOK="access", DEPLOY_INVENTORY=json.dumps(inventory))
             assert "Permission denied" in output, output
@@ -235,7 +260,7 @@ def main():
             else:
                 raise AssertionError("The access probe created the development account")
             output = deploy(False, github=True, DEPLOY_KNOWN_HOSTS=f"[127.0.0.1]:{port} {wrong_host_key}")
-            assert "Please add this host's fingerprint to your known_hosts file" in output, output
+            assert "Host key verification failed" in output, output
             try:
                 pwd.getpwnam(sudo_user)
             except KeyError:
@@ -253,28 +278,33 @@ def main():
                 pass
             else:
                 raise AssertionError("An automatic inventory run created the missing account")
-            event["inputs"]["bootstrap_password"] = "deliberately incorrect initial password"
-            event_file.write_text(json.dumps(event))
             output = deploy(False, github=True)
-            assert "Permission denied" in output, output
-            event["inputs"]["bootstrap_password"] = second_password
-            event_file.write_text(json.dumps(event))
-            output = deploy(github=True)
+            assert "Initialize VPS" in output and "Establishing development access" not in output
+            output = deploy(False, github=True, stage="initialize", BOOTSTRAP_PASSWORD="wrong initial password")
+            assert "Initial login" in output, output
+            output = deploy(github=True, stage="initialize")
             assert "Establishing development access" in output, output
+            assert "used=true" in job_output.read_text() and "account=Created" in job_output.read_text()
+            assert password_status("secondadmin") == "L"
+            assert "personal=Added" in job_output.read_text()
+            output = deploy(github=True, stage="initialized-deploy")
             assert "Configuring the server through development-user SSH key access" in output, output
             authorized_keys = Path(pwd.getpwnam(sudo_user).pw_dir) / ".ssh/authorized_keys"
             assert wrong_host_key.split()[1] in authorized_keys.read_text()
 
             check_password_only_login(root, sudo_user, sudo_password, port, host_key)
 
-            output = deploy(False, github=True, SUDO_PASSWORD="deliberately incorrect development password")
+            output = deploy(False, github=True, stage="initialize", SUDO_PASSWORD="deliberately incorrect development password")
             assert "Incorrect sudo password" in output, output
             assert "Establishing development access" not in output, "Sudo failure triggered bootstrap"
             assert password_status("secondadmin") == "L"
             assert password_status(sudo_user) == "P"
-            event["inputs"].update(bootstrap_user="unusedadmin", bootstrap_password="obsolete initial password")
+            event["inputs"].update(bootstrap_user="unusedadmin")
             event_file.write_text(json.dumps(event))
-            output = deploy(github=True)
+            output = deploy(github=True, stage="initialize", BOOTSTRAP_PASSWORD="obsolete initial password")
+            assert "used=false" in job_output.read_text()
+            assert "personal=Existing" in job_output.read_text()
+            output += deploy(github=True, stage="initialized-deploy")
             assert "Establishing development access" not in output, "Rerun used the initial administrator"
             assert "changed=0" in output, "Repeated configuration did not converge"
             event["inputs"] = {"server_address": "127.0.0.1", "sudo_user": sudo_user, "user_public_key": ""}

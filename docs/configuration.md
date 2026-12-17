@@ -36,11 +36,13 @@ all:
 
 The example assumes SSH already listens on port `2222`. Host-specific settings win over role defaults. Lists replace their defaults. Ansible also accepts `group_vars` for deliberate shared overrides. Keep credentials, password hashes, and private keys out of inventories and tracked files.
 
+For GitHub Actions, [Initialize VPS](github-deployment.md#2-establish-access) and **Deploy VPS** accept the alias without the `user@` prefix. A manual `ssh_port` overrides `ansible_port`, then the development variable `ANSIBLE_SSH_PORT`, then port 22. Actions sets both connection and firewall ports from the result. A form override lasts one run. Register per-server ports in [inventory](github-deployment.md#add-another-server) for future runs. These settings select an existing SSH listener.
+
 ## Sudo authentication
 
 | Situation | What to supply |
 | --- | --- |
-| Fresh host via Actions | A separate initial admin account for bootstrap. If you use its password, the workflow locks it after verifying development access. Set `SUDO_PASSWORD` for the development account in the GitHub environment. |
+| Fresh host via Actions | A separate initial admin account for bootstrap. If you use its password, the workflow locks it after verifying development access. Store the initial password as `development` secret `BOOTSTRAP_PASSWORD`. Set a different `SUDO_PASSWORD` for the development account. |
 | Existing development account | Its current sudo password. Bootstrap sets a salted password hash only when it creates an account. |
 | Local bootstrap with password-based sudo | A SHA-512 crypt or yescrypt hash through `SUDO_PASSWORD_HASH`. If using Doppler, resolve the name from your integrations mapping and inject it with the wrapper. Keep it out of shell history and command arguments. |
 | Routine local run | Use `--ask-become-pass` to enter the development user's sudo password. |

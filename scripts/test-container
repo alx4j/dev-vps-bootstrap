@@ -11,6 +11,7 @@ fi
   -v "$PWD/tests:/work/tests:ro" \
   -v "$PWD/scripts/deploy:/work/scripts/deploy:ro" \
   -v "$PWD/scripts/github-deploy.py:/work/scripts/github-deploy.py:ro" \
+  -v "$PWD/scripts/vps_settings.py:/work/scripts/vps_settings.py:ro" \
   -v "$PWD/bootstrap.yml:/work/bootstrap.yml:ro" \
   -v "$PWD/access.yml:/work/access.yml:ro" \
   -v "$PWD/upload-public-key.yml:/work/upload-public-key.yml:ro" \

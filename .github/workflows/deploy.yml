@@ -1,5 +1,5 @@
-name: Bootstrap VPS
-run-name: Bootstrap VPS
+name: Deploy VPS
+run-name: Deploy VPS
 
 on:
   workflow_run:
@@ -12,12 +12,8 @@ on:
         description: Server hostname, IP address, or inventory name
         type: string
         required: true
-      bootstrap_user:
-        description: Bootstrap username
-        type: string
-        required: false
-      bootstrap_password:
-        description: Temporary initial account password (retained in event data, locked on the VPS after key handoff)
+      ssh_port:
+        description: Existing SSH port (optional override)
         type: string
         required: false
       sudo_user:
@@ -53,21 +49,6 @@ jobs:
     timeout-minutes: 45
     environment: development
     steps:
-      - name: Mask the bootstrap password before other steps
-        if: github.event_name == 'workflow_dispatch'
-        # Read the event file so the value never appears in a step's env header.
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          with open(os.environ["GITHUB_EVENT_PATH"]) as event_file:
-              password = json.load(event_file).get("inputs", {}).get("bootstrap_password", "")
-          if not isinstance(password, str):
-              raise SystemExit("Bootstrap password must be text.")
-          if password:
-              escaped = password.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-              print("::add-mask::" + escaped)
-          PY
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -96,7 +77,7 @@ jobs:
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
           python3 scripts/github-deploy.py --update-inventory
-      - name: Bootstrap and configure the selected server
+      - name: Configure the selected server through existing access
         if: github.event_name == 'workflow_dispatch'
         env:
           PROJECTS_DIR: ${{ vars.PROJECTS_DIR }}

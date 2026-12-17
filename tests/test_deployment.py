@@ -26,6 +26,7 @@ result = {
     "directory_private": inventory.parent.stat().st_mode & 0o777 == 0o700,
     "control_directory_private": pathlib.Path(os.environ["ANSIBLE_SSH_CONTROL_PATH_DIR"]).stat().st_mode & 0o777 == 0o700,
     "control_directory_isolated": pathlib.Path(os.environ["ANSIBLE_SSH_CONTROL_PATH_DIR"]).parent == inventory.parent,
+    "workflow_credentials_removed": not ({"GH_BOOTSTRAP_TOKEN", "BOOTSTRAP_PASSWORD"} & os.environ.keys()),
     "raw_key_removed": "DEPLOY_SSH_PRIVATE_KEY" not in os.environ,
     "raw_password_removed": "DEPLOY_BOOTSTRAP_PASSWORD" not in os.environ,
     "raw_bootstrap_sudo_removed": "DEPLOY_BOOTSTRAP_BECOME_PASSWORD" not in os.environ,
@@ -90,9 +91,10 @@ class DeploymentTests(unittest.TestCase):
         return result, calls
 
     def test_configuration_and_credential_isolation(self):
-        result, calls = self.run_deployment()
+        result, calls = self.run_deployment(BOOTSTRAP_PASSWORD="unused", GH_BOOTSTRAP_TOKEN="unused")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(calls), 3)
+        self.assertTrue(all(call["workflow_credentials_removed"] for call in calls))
         self.assertNotIn("--check", calls[-1]["args"])
         for call in calls:
             for key in ["inventory_private", "key_private", "directory_private", "control_directory_private", "control_directory_isolated", "raw_key_removed", "has_become_password"]:

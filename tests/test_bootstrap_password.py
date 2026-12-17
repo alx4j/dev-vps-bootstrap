@@ -55,7 +55,8 @@ class PasswordHandoffTests(unittest.TestCase):
         self.assertFalse(self.pending.exists())
 
     def test_untrusted_state_directory_refuses_to_record_or_lock(self):
-        self.pending.mkdir(mode=0o755)
+        self.pending.mkdir()
+        self.pending.chmod(0o755)  # Independent of the test runner’s umask.
         with self.assertRaisesRegex(ValueError, "private directory"):
             handoff.record("root", "dev")
         with self.assertRaisesRegex(ValueError, "private directory"):
