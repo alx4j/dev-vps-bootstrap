@@ -2,6 +2,8 @@
 
 Let a program on the VPS use a GitHub, Notion, or other application credential without putting its value in a shell command. A local service holds a read-only Doppler Service Token. The development user requests secret names through a wrapper that starts one trusted program with the selected values.
 
+Keep the GitHub environment-management token `GH_BOOTSTRAP_TOKEN` in a separate Doppler config that the VPS service token cannot read. [Sync that token to GitHub Actions](github-deployment.md#sync-the-token-from-doppler) if you manage it in Doppler.
+
 ## 1. Connect the VPS to Doppler
 
 1. Choose a Doppler config containing the application credentials this server should use. Any process running as the development user can request ordinary secret names from that config. Scope it to that account's work.

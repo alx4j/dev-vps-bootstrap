@@ -44,9 +44,11 @@ The examples select the inventory alias `dev01`. Substitute yours throughout. Ke
 
 ## GitHub Actions entry points
 
-`scripts/github-deploy.py --resolve` reads one inventory target and verifies the console fingerprint. Only `scripts/vps_settings.py prepare` and `cleanup` run with the environment-management token. The next development job starts after preparation so it can read a newly generated key. It uses the verified host line directly. `--initialize` probes `access.yml` and permits initial login only on an explicit public-key rejection. A password bootstrap records the real login and UID. A fresh key login must pass both identity checks and complete the recorded lock before cleanup.
+[Deploy VPS](../.github/workflows/deploy.yml) uses one job in the `development` environment. On a manual run, `scripts/github-deploy.py --resolve` resolves the target and checks any supplied fingerprint. Only `scripts/vps_settings.py prepare` uses `GH_BOOTSTRAP_TOKEN`. GitHub reads environment secrets at job start, so the first run uses the newly generated key from a private temporary directory on the same runner. Later runs use the saved secret. The runner also uses the verified host entry immediately.
 
-The default entry point and `--initialized-deploy` share the key-only deploy path. `--update-inventory` checks each registered server independently. `--upload-public-key` uses the same fingerprint-based personal key tasks as initialization. Keep setup and installation in one workflow concurrency group. Dispatching a second workflow and waiting for it while holding that group would block progress.
+`--access` checks the development key and sudo. With a verified fingerprint, an explicit rejection of the development key permits initial login. A password bootstrap records the real login and UID. A fresh key login must pass both identity and sudo checks before locking the initial password. `--site` then runs regular configuration through the development key. Use [local bootstrap](#bootstrap-and-apply) if you need to keep a password out of the workflow event.
+
+`--update-inventory` checks each registered server independently with existing access. `--upload-public-key` uses the same fingerprint-based personal key tasks as initial setup. Both workflows share the `ansible-deployment` concurrency group.
 
 ## Verification
 
@@ -71,7 +73,7 @@ podman run --rm -v "$PWD:/repo:ro" --workdir /repo docker.io/rhysd/actionlint:1.
 
 The [validation workflow](../.github/workflows/validate.yml) runs three jobs in parallel on PRs and pushes to `main`. The final `validate` job requires all three to pass.
 
-- **Controller checks** cover access failures, credential cleanup, inventory selection, workflow inputs, and failure reporting. Settings tests mock GitHub and run OpenSSH against local keys. They exercise ambiguous API responses, partial writes, host replacement and secret version checks. Unit tests use temporary repositories and synthetic API responses for discovery, checkout retention after topic changes, and recovery of older archives.
+- **Controller checks** cover access failures, credential cleanup, inventory selection, workflow inputs, and failure reporting. Settings tests mock GitHub and run OpenSSH against local keys. They exercise ambiguous API responses, partial writes, host replacement and reuse of the deployment key. Unit tests use temporary repositories and synthetic API responses for discovery, checkout retention after topic changes, and recovery of older archives.
 - **SSH container** tests the bootstrap-to-development-account transition over loopback SSH. Incorrect passwords or host keys fail. An automatic inventory run skips an inaccessible server and still updates an accessible one.
 - **Full host and tools** bootstraps the VM, checks the working host, then applies again and requires zero changes. It checks service restart times, compiles example programs, verifies Herdr through noninteractive SSH, and exercises plugins with local fixtures. The Doppler tests cover encrypted storage, caller permissions, rotation, and restart using a synthetic token.
 

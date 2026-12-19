@@ -36,30 +36,27 @@ class HostKeyTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, "ignored " + key(0) + "\n")
 
             with self.subTest(address=address), patch.object(subprocess, "run", side_effect=scan):
-                verified = settings.verify_host(address, port, expected, "")
+                verified = settings.verify_host(address, port, expected)
                 self.assertEqual(verified, f"{host} {key(0)}")
-                self.assertEqual(settings.merge_hosts("", verified, ""), (verified + "\n", "Added"))
+                self.assertEqual(settings.merge_hosts("", verified), (verified + "\n", "Added"))
                 with self.assertRaisesRegex(ValueError, "mismatch"):
-                    settings.verify_host(address, port, expected.swapcase().replace("sha256", "SHA256"), "")
+                    settings.verify_host(address, port, expected.swapcase().replace("sha256", "SHA256"))
 
     def test_invalid_fingerprint_does_not_scan(self):
         with patch.object(subprocess, "run") as run:
             for bad in (None, "", "MD5:abc", "SHA256:short", "SHA256:" + "A" * 43 + "\n"):
                 with self.assertRaises(ValueError):
-                    settings.verify_host("example.com", 22, bad, "")
+                    settings.verify_host("example.com", 22, bad)
             run.assert_not_called()
 
     def test_preserve_other_hosts_aliases_comments_and_ports_on_reinstall(self):
         old = f"# fleet\nfoo,bar {key(0)} comment\n[foo]:2222 {key(1)}\n"
         verified = f"foo {key(2)}"
-        for previous in ("", settings.fingerprint(key(1))):
-            with self.assertRaisesRegex(ValueError, "previous_host_fingerprint"):
-                settings.merge_hosts(old, verified, previous)
-        new, status = settings.merge_hosts(old, verified, settings.fingerprint(key(0)))
+        new, status = settings.merge_hosts(old, verified)
         self.assertEqual(status, "Replaced")
         self.assertEqual(new, old.replace("foo,bar", "bar") + verified + "\n")
-        self.assertEqual(settings.merge_hosts(new, verified, ""), (new, "Unchanged"))
-        added, status = settings.merge_hosts(new, "third " + key(1), "")
+        self.assertEqual(settings.merge_hosts(new, verified), (new, "Unchanged"))
+        added, status = settings.merge_hosts(new, "third " + key(1))
         self.assertTrue(added.startswith(new))
         self.assertEqual(status, "Added")
 
@@ -69,26 +66,37 @@ class HostKeyTests(unittest.TestCase):
             hosts.write_text("demo " + key(0) + "\n")
             subprocess.run(["ssh-keygen", "-H", "-f", str(hosts)], capture_output=True, check=True)
             saved = hosts.read_text()
-        self.assertEqual(settings.merge_hosts(saved, "demo " + key(0), ""), (saved, "Unchanged"))
-        for old in ("@revoked demo " + key(0), "* " + key(0), "demo broken", saved + "demo " + key(2)):
+        self.assertEqual(settings.merge_hosts(saved, "demo " + key(0)), (saved, "Unchanged"))
+        verified = "demo " + key(1)
+        self.assertEqual(settings.merge_hosts(saved + "demo " + key(2), verified), (verified + "\n", "Replaced"))
+        for old in ("@revoked demo " + key(0), "* " + key(0), "demo broken"):
             with self.assertRaises(ValueError):
-                settings.merge_hosts(old, "demo " + key(1), settings.fingerprint(key(0)))
+                settings.merge_hosts(old, verified)
+
+    def test_duplicate_and_stale_entries_leave_one_verified_key(self):
+        verified = "[demo]:2022 " + key(0)
+        old = f"{verified} comment\n{verified}\n[demo]:2022,other {key(2)}\n"
+        new, status = settings.merge_hosts(old, verified)
+        self.assertEqual(new, f"{verified} comment\nother {key(2)}\n")
+        self.assertEqual(status, "Replaced")
+        self.assertEqual(settings.merge_hosts(new, verified), (new, "Unchanged"))
 
 
 class SettingsTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(patch.stopall)
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
+        self.key_path = Path(runtime.name) / "vps-deploy-key" / "id"
         self.outputs = {}
         patch.object(settings, "output", side_effect=self.outputs.__setitem__).start()
         self.token = "synthetic-token"
         self.row = "demo " + key(0)
         patch.dict(os.environ, {"GH_BOOTSTRAP_TOKEN": self.token, "GITHUB_REPOSITORY": "example/test",
                                 "VERIFIED_HOST": self.row, "HOSTS_DIGEST": hashlib.sha256(b"").hexdigest(),
-                                "EXISTING_KEY": "false", "STARTED": "2025-01-02T03:04:10Z"}).start()
+                                "EXISTING_KEY": "false", "RUNNER_TEMP": runtime.name}).start()
         self.client = settings.Settings()
-        self.secret = {"name": settings.PASSWORD, "created_at": "2025-01-02T03:04:05Z",
-                       "updated_at": "2025-01-02T03:04:06Z"}
-        self.secrets = {settings.PASSWORD: self.secret}
+        self.secrets = {"DOPPLER_TOKEN": {"name": "DOPPLER_TOKEN"}}
         self.variables = {}
         self.request = patch.object(self.client, "request", side_effect=self.api).start()
         self.real_run = subprocess.run
@@ -116,7 +124,8 @@ class SettingsTests(unittest.TestCase):
         self.generated.append(private)
         result = self.real_run(["ssh-keygen", "-y", "-P", "", "-f", str(private)], capture_output=True, check=True)
         self.assertTrue(result.stdout.startswith(b"ssh-ed25519 "))
-        self.secrets[settings.KEY] = {**self.secret, "name": settings.KEY}
+        self.stored_key = kwargs["stdin"].read()
+        self.secrets[settings.KEY] = {"name": settings.KEY}
 
     def test_variable_pages_respect_the_api_limit_and_verify_totals(self):
         items = [{"name": f"EXAMPLE_{index}", "value": "test"} for index in range(30)]
@@ -163,33 +172,54 @@ class SettingsTests(unittest.TestCase):
 
     def test_changes_during_preparation_and_legacy_secret_prevent_key_write(self):
         for name in (settings.KEY, "SUDO_PRIVATE_KEY"):
-            self.secrets[name] = {**self.secret, "name": name}
+            self.secrets[name] = {"name": name}
             with self.assertRaises(ValueError):
                 self.client.prepare()
             del self.secrets[name]
-        with patch.object(self.client, "entries", return_value={settings.KEY: {}}):
+        with patch.object(self.client, "entries", side_effect=[{}, {}, {settings.KEY: {}}]):
             with self.assertRaisesRegex(ValueError, "changed"):
-                self.client.ensure_key({}, False)
+                self.client.prepare()
         self.assertFalse(self.generated)
+        self.assertFalse(self.key_path.exists())
 
-    def test_password_change_after_start_aborts_before_mutations(self):
-        os.environ["STARTED"] = self.secret["updated_at"]
-        with self.assertRaisesRegex(ValueError, "changed"):
+    def test_generated_key_remains_private_and_available_to_later_steps(self):
+        self.client.prepare()
+        self.assertEqual(self.outputs, {"key": "Generated", "hosts": "Added"})
+        self.assertTrue(self.key_path.read_bytes() == self.stored_key)
+        self.assertEqual(self.key_path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.key_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.key_path.parent.iterdir()), [self.key_path])
+        self.assertFalse(self.generated[0].parent.exists())
+
+    def test_reinstall_updates_only_selected_host_and_reuses_key(self):
+        saved = f"demo {key(1)}\nother {key(2)}\n"
+        self.variables[settings.HOSTS] = {"name": settings.HOSTS, "value": saved}
+        self.secrets[settings.KEY] = {"name": settings.KEY}
+        os.environ["EXISTING_KEY"] = "true"
+        os.environ["HOSTS_DIGEST"] = hashlib.sha256(saved.encode()).hexdigest()
+        self.request.side_effect = lambda path, *args: None if args else self.api(path)
+        self.client.prepare()
+        body = {"name": settings.HOSTS, "value": f"other {key(2)}\n{self.row}\n"}
+        self.request.assert_called_with("variables/" + settings.HOSTS, "PATCH", body, 204)
+        self.assertEqual(self.outputs, {"key": "Reused", "hosts": "Replaced"})
+        self.assertFalse(self.generated)
+        self.assertFalse(self.key_path.exists())
+
+    def test_changed_hosts_abort_before_variable_write_and_remove_temporary_key(self):
+        def changed_hosts(path, *args):
+            if self.generated:
+                self.variables[settings.HOSTS] = {"name": settings.HOSTS, "value": "new"}
+            return self.api(path, *args)
+
+        self.request.side_effect = changed_hosts
+        with self.assertRaisesRegex(ValueError, "Known hosts changed"):
+            self.client.prepare()
+        self.assertFalse(self.generated[0].parent.exists())
+        self.assertFalse(self.key_path.exists())
+
+    def test_missing_verified_line_stops_before_generation(self):
+        os.environ["VERIFIED_HOST"] = ""
+        with self.assertRaisesRegex(ValueError, "verification"):
             self.client.prepare()
         self.assertFalse(self.generated)
         self.assertFalse(self.variables)
-
-    def test_delete_only_if_same_secret_is_still_present(self):
-        version = settings.password_version(self.secrets)
-        for current in ({}, {settings.PASSWORD: {**self.secret, "updated_at": "2025-01-02T03:04:07Z"}},
-                        {settings.PASSWORD: {**self.secret, "created_at": "2025-01-02T03:04:06Z"}}):
-            with patch.object(self.client, "entries", return_value=current), self.assertRaises(ValueError):
-                self.client.cleanup(version)
-        self.request.assert_not_called()
-        self.request.side_effect = [TimeoutError()]
-        with self.assertRaises(TimeoutError):
-            self.client.cleanup(version)
-        self.request.assert_called_once_with("secrets?per_page=100&page=1")
-        self.request.side_effect = [self.api("secrets?per_page=100&page=1"), None]
-        self.client.cleanup(version)
-        self.request.assert_called_with("secrets/BOOTSTRAP_PASSWORD", "DELETE", expected=204)

@@ -26,7 +26,7 @@
         tasks_from: finish_bootstrap_password
       when: dev_host_finish_bootstrap_password | default(false) | bool
 
-    - name: Require a completed password handoff before secret cleanup
+    - name: Require a completed password handoff before deployment
       ansible.builtin.assert:
         that: dev_host_locked_password is changed
       when: lookup('ansible.builtin.env', 'DEPLOY_FINISH_HANDOFF') == 'required'

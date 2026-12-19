@@ -1,4 +1,4 @@
-"""Verify one SSH endpoint and manage development settings from isolated jobs."""
+"""Verify one SSH endpoint and prepare development settings for Deploy VPS."""
 
 import hashlib
 import json
@@ -11,11 +11,8 @@ import tempfile
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 KEY = "ANSIBLE_SSH_PRIVATE_KEY"
-PASSWORD = "BOOTSTRAP_PASSWORD"
 HOSTS = "ANSIBLE_KNOWN_HOSTS"
 API_ERROR = "Cannot verify GitHub settings. Check the bootstrap token, Environments permission and API availability."
-RECOVERY = ("Check development → BOOTSTRAP_PASSWORD. Delete it manually only if it still belongs to "
-            "the completed handoff. Do not retry password login.")
 
 
 def output(name, value):
@@ -33,10 +30,9 @@ def fingerprint(key):
     return result.stdout.split()[1]
 
 
-def verify_host(address, port, expected, previous):
-    for value in [expected] + ([previous] if previous else []):
-        if not isinstance(value, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", value):
-            raise ValueError("Copy the SHA256 Ed25519 host fingerprint from the provider console.")
+def verify_host(address, port, expected):
+    if not isinstance(expected, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", expected):
+        raise ValueError("Copy the SHA256 Ed25519 host fingerprint from the provider console.")
     scan = subprocess.run(["ssh-keyscan", "-T", "8", "-p", str(port), "-t", "ed25519", address],
                           text=True, capture_output=True, timeout=20)
     rows = [line.split() for line in scan.stdout.splitlines() if line and not line.startswith("#")]
@@ -61,15 +57,16 @@ def matching_lines(contents, host):
     return indices
 
 
-def merge_hosts(contents, verified, previous):
+def merge_hosts(contents, verified):
     if not re.fullmatch(r"[^\s]+ ssh-ed25519 [a-zA-Z0-9+/]+={0,2}", verified):
-        raise ValueError("Missing or invalid verification result. Restart Initialize VPS.")
+        raise ValueError("Missing or invalid verification result. Restart Deploy VPS.")
     host, key = verified.split(" ", 1)
     fingerprint(key)
     lines = contents.splitlines(keepends=True)
     matches = matching_lines(contents, host) if contents else set()
     already_verified = any(" ".join(lines[i].split()[1:3]) == key for i in matches)
-    status = "Added"
+    status = "Unchanged" if matches else "Added"
+    retained = False
     for index, line in enumerate(lines):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -80,24 +77,23 @@ def merge_hosts(contents, verified, previous):
         if len(fields) < 3:
             raise ValueError("Malformed known_hosts entry. Inspect ANSIBLE_KNOWN_HOSTS.")
         old_key = " ".join(fields[1:3])
-        old = fingerprint(old_key)
+        fingerprint(old_key)
         if index not in matches:
             continue
         if marked or any(c in fields[0] for c in "*?!"):
             raise ValueError("A marked or wildcard host entry matches. Review it manually before initializing.")
         if already_verified and fields[1] != "ssh-ed25519":
             continue
-        if old_key == key:
-            status = "Unchanged"
+        if old_key == key and not retained:
+            retained = True
             continue
-        if len(matches) != 1 or previous != old:
-            raise ValueError("Saved host key differs. Verify the reinstall and supply the old "
-                             "previous_host_fingerprint or review multiple matching entries manually.")
+        # The console fingerprint authorizes replacement for this endpoint only.
+        # Other names on the same line must continue to use their existing key.
+        status = "Replaced"
         names = [name for name in fields[0].split(",") if name.lower() != host]
         lines[index] = line.replace(fields[0], ",".join(names), 1) if names and not fields[0].startswith("|") else ""
-        status = "Replaced"
     merged = "".join(lines)
-    if status != "Unchanged":
+    if not retained:
         if merged and not merged.endswith("\n"):
             merged += "\n"
         merged += verified + "\n"
@@ -156,24 +152,24 @@ class Settings:
                 raise ValueError(API_ERROR)
             page += 1
 
-    def ensure_key(self, secrets, existing):
+    def ensure_key(self, secrets, existing, directory):
         if existing != (KEY in secrets):
             raise ValueError("Deployment secret changed or has the wrong scope. Check development and restart.")
         if existing:
             return "Reused"
         if "SUDO_PRIVATE_KEY" in secrets:
             raise ValueError("Migrate the same SUDO_PRIVATE_KEY to development → ANSIBLE_SSH_PRIVATE_KEY first.")
-        with tempfile.TemporaryDirectory() as directory:
-            key = Path(directory) / "id"
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-                           check=True, capture_output=True, timeout=15)
-            if self.entries("secrets") != secrets:
-                raise ValueError("Environment secrets changed. Restart Initialize VPS.")
-            with key.open("rb") as stream:
-                subprocess.run(["gh", "secret", "set", KEY, "--env", "development", "--repo", self.repo],
-                               env={"PATH": os.environ["PATH"], "HOME": directory, "GH_TOKEN": self.token,
-                                    "GH_PROMPT_DISABLED": "1"}, stdin=stream, capture_output=True,
-                               timeout=30, check=True)
+        key = Path(directory) / "id"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+                       check=True, capture_output=True, timeout=15)
+        if self.entries("secrets") != secrets:
+            raise ValueError("Environment secrets changed. Restart Deploy VPS.")
+        key.chmod(0o600)
+        with key.open("rb") as stream:
+            subprocess.run(["gh", "secret", "set", KEY, "--env", "development", "--repo", self.repo],
+                           env={"PATH": os.environ["PATH"], "HOME": directory, "GH_TOKEN": self.token,
+                                "GH_PROMPT_DISABLED": "1"}, stdin=stream, capture_output=True,
+                           timeout=30, check=True)
         return "Generated"
 
     def prepare(self):
@@ -184,53 +180,35 @@ class Settings:
         if hashlib.sha256(before.encode()).hexdigest() != os.environ["HOSTS_DIGEST"]:
             raise ValueError("Known hosts changed or have the wrong scope. Check development and restart.")
         verified = os.environ["VERIFIED_HOST"]
-        merged, status = merge_hosts(before, verified, os.environ.get("PREVIOUS", ""))
-        version = password_version(secrets)
-        # GitHub reports metadata to second precision. Reject a password changed
-        # during this run, including an update in the same second as the cutoff.
-        if version and secrets[PASSWORD]["updated_at"] >= os.environ["STARTED"]:
-            raise ValueError("Temporary secret changed during initialization. Restart Initialize VPS.")
+        merged, status = merge_hosts(before, verified)
         if os.environ["EXISTING_KEY"] not in ("true", "false"):
-            raise ValueError("Cannot verify deployment key presence. Restart Initialize VPS.")
-        key = self.ensure_key(secrets, os.environ["EXISTING_KEY"] == "true")
-        output("key", key)
-        if merged != before:
-            if self.entries("variables").get(HOSTS) != saved:
-                raise ValueError("Known hosts changed during setup. Review the variable and restart.")
-            body = {"name": HOSTS, "value": merged}
-            if saved:
-                self.request("variables/" + HOSTS, "PATCH", body, 204)
-            else:
-                self.request("variables", "POST", body, 201)
-        output("hosts", status)
-        output("version", version)
-
-    def cleanup(self, version):
-        if not version or password_version(self.entries("secrets")) != version:
-            raise ValueError("Temporary secret missing or changed.")
-        self.request("secrets/" + PASSWORD, "DELETE", expected=204)
-
-
-def password_version(secrets):
-    if PASSWORD not in secrets:
-        return ""
-    secret = secrets[PASSWORD]
-    times = [secret["created_at"], secret["updated_at"]]
-    if not all(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp) for stamp in times):
-        raise ValueError(API_ERROR)
-    return "/".join(times)
+            raise ValueError("Cannot verify deployment key presence. Restart Deploy VPS.")
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+            key = self.ensure_key(secrets, os.environ["EXISTING_KEY"] == "true", directory)
+            output("key", key)
+            if merged != before:
+                if self.entries("variables").get(HOSTS) != saved:
+                    raise ValueError("Known hosts changed during setup. Review the variable and restart.")
+                body = {"name": HOSTS, "value": merged}
+                if saved:
+                    self.request("variables/" + HOSTS, "PATCH", body, 204)
+                else:
+                    self.request("variables", "POST", body, 201)
+            output("hosts", status)
+            if key == "Generated":
+                # GitHub snapshots secrets at job start. Keep the new key private
+                # for the remaining steps and let the workflow remove it on exit.
+                target = Path(os.environ["RUNNER_TEMP"]) / "vps-deploy-key"
+                target.mkdir(mode=0o700)
+                (Path(directory) / "id").rename(target / "id")
 
 
 if __name__ == "__main__":
-    cleanup = sys.argv[1:] == ["cleanup"]
     try:
-        if cleanup:
-            Settings().cleanup(os.environ["PASSWORD_VERSION"])
-        elif sys.argv[1:] == ["prepare"]:
-            Settings().prepare()
-        else:
-            raise ValueError("Select prepare or cleanup.")
+        if sys.argv[1:] != ["prepare"]:
+            raise ValueError("Select prepare.")
+        Settings().prepare()
     except (OSError, KeyError, TypeError, IndexError, subprocess.SubprocessError, json.JSONDecodeError):
-        sys.exit(API_ERROR + (" " + RECOVERY if cleanup else ""))
+        sys.exit(API_ERROR)
     except ValueError as error:
-        sys.exit(str(error) + (" " + RECOVERY if cleanup else ""))
+        sys.exit(str(error))

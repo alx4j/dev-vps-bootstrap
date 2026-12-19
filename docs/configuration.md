@@ -36,17 +36,20 @@ all:
 
 The example assumes SSH already listens on port `2222`. Host-specific settings win over role defaults. Lists replace their defaults. Ansible also accepts `group_vars` for deliberate shared overrides. Keep credentials, password hashes, and private keys out of inventories and tracked files.
 
-For GitHub Actions, [Initialize VPS](github-deployment.md#2-establish-access) and **Deploy VPS** accept the alias without the `user@` prefix. A manual `ssh_port` overrides `ansible_port`, then the development variable `ANSIBLE_SSH_PORT`, then port 22. Actions sets both connection and firewall ports from the result. A form override lasts one run. Register per-server ports in [inventory](github-deployment.md#add-another-server) for future runs. These settings select an existing SSH listener.
+For GitHub Actions, [Deploy VPS](github-deployment.md#2-establish-access) accepts the alias without the `user@` prefix. A manual `ssh_port` overrides `ansible_port`, then the development variable `ANSIBLE_SSH_PORT`, then port 22. Actions sets both connection and firewall ports from the result. A form override lasts one run. Register per-server ports in [inventory](github-deployment.md#add-another-server) for future runs. These settings select an existing SSH listener.
 
 ## Sudo authentication
 
 | Situation | What to supply |
 | --- | --- |
-| Fresh host via Actions | A separate initial admin account for bootstrap. If you use its password, the workflow locks it after verifying development access. Store the initial password as `development` secret `BOOTSTRAP_PASSWORD`. Set a different `SUDO_PASSWORD` for the development account. |
-| Existing development account | Its current sudo password. Bootstrap sets a salted password hash only when it creates an account. |
+| Initial VPS login via Actions | For password login, use a separate administrator. Enter its unique temporary password and the verified host fingerprint in the [Deploy VPS form](github-deployment.md#run-deploy-vps). GitHub retains form inputs. The workflow locks the administrator's local password after verifying replacement access. |
+| New development account via Actions | Omit `SUDO_PASSWORD` for passwordless sudo. For password-based sudo, set this environment secret before the first run. Choose a password distinct from the initial administrator's. |
+| Existing development account | Keep the current sudo method. If sudo requires a password, supply the existing one. Ansible sets a salted password hash only when creating an account. |
 | Local bootstrap with password-based sudo | A SHA-512 crypt or yescrypt hash through `SUDO_PASSWORD_HASH`. If using Doppler, resolve the name from your integrations mapping and inject it with the wrapper. Keep it out of shell history and command arguments. |
 | Routine local run | Use `--ask-become-pass` to enter the development user's sudo password. |
-| Passwordless sudo for local runs | Set `dev_host_passwordless_sudo: true` to install the validated sudoers rule. Establish another working sudo method before turning it off. The GitHub workflow requires `SUDO_PASSWORD`. |
+| Passwordless sudo for local runs | Set `dev_host_passwordless_sudo: true` to install the validated sudoers rule. |
+
+Passwordless sudo gives anyone with access to the development account full root privileges. Keep provider rescue access available. Before switching to password-based sudo, set and verify the Linux password on each affected server. Adding `SUDO_PASSWORD` preserves an existing managed passwordless sudo rule. Changing that secret alone cannot set or rotate an existing user's password.
 
 ## Common host overrides
 

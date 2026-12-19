@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from vps_settings import output, verify_host
+from vps_settings import fingerprint, output, verify_host
 
 
 INVENTORY = Path(__file__).resolve().parents[1] / "inventories/development/hosts.yml"
@@ -185,30 +185,29 @@ def prepare_environment(event, environment):
     inputs = workflow_inputs(event)
     address = server_address(inputs.get("server_address"))
 
-    bootstrap_user = inputs.get("bootstrap_user") or "root"
+    bootstrap_user = inputs.get("bootstrap_user") or "debian"
     if not isinstance(bootstrap_user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", bootstrap_user):
         raise ValueError("Provide a valid initial administrator username.")
-    if "bootstrap_password" in inputs:
-        raise ValueError("Use the development BOOTSTRAP_PASSWORD secret, never a form input.")
+    validate_bootstrap_password(inputs.get("bootstrap_password", ""))
     port = ssh_port(environment.get("DEPLOY_SSH_PORT") or "22")
 
     env = environment.copy()
     sudo_user = validate_sudo_user(inputs.get("sudo_user", "dev"))
     sudo_password = env.pop("SUDO_PASSWORD", "")
-    if not sudo_password:
-        raise ValueError("Set the SUDO_PASSWORD environment secret for development-user sudo.")
+    env.pop("ANSIBLE_BECOME_PASS", None)
     if not env.get("DEPLOY_SSH_PRIVATE_KEY"):
-        raise ValueError("Missing ANSIBLE_SSH_PRIVATE_KEY. Run Initialize VPS.")
+        raise ValueError("Missing ANSIBLE_SSH_PRIVATE_KEY. Run Deploy VPS with the console fingerprint.")
     if not env.get("DEPLOY_KNOWN_HOSTS"):
-        raise ValueError("Missing ANSIBLE_KNOWN_HOSTS. Run Initialize VPS.")
+        raise ValueError("Missing ANSIBLE_KNOWN_HOSTS. Run Deploy VPS with the console fingerprint.")
 
     # Do not forward unused credentials or the event-file path to Ansible.
     for name in ("BOOTSTRAP_PASSWORD", "GH_BOOTSTRAP_TOKEN", "DOPPLER_TOKEN", "DEPLOY_DOPPLER_TOKEN",
-                 "GITHUB_EVENT_PATH", "DEPLOY_BOOTSTRAP_PASSWORD", "DEPLOY_FINISH_HANDOFF",
+                 "GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "DEPLOY_BOOTSTRAP_PASSWORD", "DEPLOY_FINISH_HANDOFF",
                  "DEPLOY_BOOTSTRAP_SECRET", "DEPLOY_BOOTSTRAP_BECOME_PASSWORD",
                  "SUDO_PASSWORD_HASH", "DEPLOY_PLAYBOOK"):
         env.pop(name, None)
-    env["ANSIBLE_BECOME_PASS"] = sudo_password
+    if sudo_password:
+        env["ANSIBLE_BECOME_PASS"] = sudo_password
     if environment.get("DOPPLER_TOKEN"):
         env["DEPLOY_DOPPLER_TOKEN"] = environment["DOPPLER_TOKEN"]
 
@@ -242,26 +241,22 @@ def run_playbook(env, playbook, capture_output=False):
     )
 
 
-def configure_server(env):
-    access = run_playbook(env, "access", capture_output=True)
-    if access.returncode:
-        print(access.stdout + access.stderr, file=sys.stderr)
-        print("Check SSH, host keys and sudo. Run Initialize VPS for a new server.", file=sys.stderr)
-        return access.returncode
-    print("Configuring the server through development-user SSH key access.", flush=True)
-    return run_playbook(env, "site").returncode
+def validate_initial_login(password, admin, user, sudo_password):
+    validate_bootstrap_password(password)
+    if not isinstance(admin, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", admin):
+        raise ValueError("Provide a valid initial administrator username.")
+    if password and admin == user:
+        raise ValueError("Password bootstrap requires separate initial and development accounts.")
+    if password and password == sudo_password:
+        raise ValueError("Use different initial and sudo passwords. Rotate the exposed password.")
 
 
 def resolve_endpoint(inputs, variables, environment):
     address = variables["ansible_host"]
     port = variables["ansible_port"]
-    admin = inputs.get("bootstrap_user")
-    if not isinstance(admin, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", admin):
-        raise ValueError("Provide a valid initial administrator username.")
+    expected = inputs.get("host_fingerprint", "")
     if inputs.get("user_public_key") and not personal_public_key(inputs["user_public_key"])[0]:
         raise ValueError("Provide a personal public key or leave the field empty.")
-    if not environment.get("SUDO_PASSWORD"):
-        raise ValueError("Set SUDO_PASSWORD in development.")
     key = environment.get("DEPLOY_SSH_PRIVATE_KEY")
     if key:
         public_key(key)
@@ -271,25 +266,28 @@ def resolve_endpoint(inputs, variables, environment):
     output("port", str(port))
     output("user", inputs["sudo_user"])
     output("existing", "true" if key else "false")
-    output("digest", hashlib.sha256(environment.get("DEPLOY_KNOWN_HOSTS", "").encode()).hexdigest())
-    verified = verify_host(address, port, inputs.get("host_fingerprint"), inputs.get("previous_host_fingerprint"))
-    output("verified", verified)
+    known = environment.get("DEPLOY_KNOWN_HOSTS", "")
+    if expected:
+        output("digest", hashlib.sha256(known.encode()).hexdigest())
+        output("verified", verify_host(address, port, expected))
+    elif not key or not known:
+        raise ValueError("First setup requires the Ed25519 host fingerprint from the provider console.")
+    else:
+        output("saved", "true")
     return 0
 
 
 def bootstrap_credentials(env, password, admin, user):
-    validate_bootstrap_password(password)
-    if password and admin == user:
-        raise ValueError("Password bootstrap requires separate initial and development accounts.")
-    if password == env["ANSIBLE_BECOME_PASS"]:
-        raise ValueError("Use different BOOTSTRAP_PASSWORD and SUDO_PASSWORD secrets.")
-    bootstrap = {**env, "DEPLOY_BOOTSTRAP_PASSWORD": password,
-                 "SUDO_PASSWORD_HASH": password_hash(env["ANSIBLE_BECOME_PASS"])}
-    bootstrap.pop("ANSIBLE_BECOME_PASS")
+    sudo_password = env.get("ANSIBLE_BECOME_PASS")
+    validate_initial_login(password, admin, user, sudo_password)
+    bootstrap = {**env, "DEPLOY_BOOTSTRAP_PASSWORD": password}
+    bootstrap.pop("ANSIBLE_BECOME_PASS", None)
     if password:
         bootstrap.pop("DEPLOY_SSH_PRIVATE_KEY", None)
-    if env.get("GITHUB_ACTIONS") == "true":
-        print("::add-mask::" + bootstrap["SUDO_PASSWORD_HASH"], flush=True)
+    if sudo_password:
+        bootstrap["SUDO_PASSWORD_HASH"] = password_hash(sudo_password)
+        if env.get("GITHUB_ACTIONS") == "true":
+            print("::add-mask::" + bootstrap["SUDO_PASSWORD_HASH"], flush=True)
     return bootstrap
 
 
@@ -303,13 +301,14 @@ def initialize_access(env, initial_password, inputs):
     denied = re.search(r"Permission denied \(publickey(?:,[a-z-]+)*\)\.", diagnostic)
     personal_added = "Personal key added" in access.stdout
     first_login_failed = "Require development access before configuring" not in diagnostic
-    if access.returncode == 4 and denied and first_login_failed and "Host key verification failed" not in diagnostic:
+    if (inputs.get("host_fingerprint") and access.returncode == 4 and denied and first_login_failed
+            and "Host key verification failed" not in diagnostic):
         print("Establishing development access through the initial administrator.", flush=True)
         credentials = bootstrap_credentials(env, initial_password, inputs["bootstrap_user"], inputs["sudo_user"])
         bootstrap = run_playbook(credentials, "bootstrap", capture_output=True)
         if bootstrap.returncode:
-            output("error", "Check the initial administrator, BOOTSTRAP_PASSWORD and sudo rights.")
-            print("Initial login or account setup failed. Check BOOTSTRAP_PASSWORD, admin sudo and SSH policy.",
+            output("error", "Check the initial administrator, temporary password and sudo rights.")
+            print("Initial login or account setup failed. Check the temporary password, admin sudo and SSH policy.",
                   file=sys.stderr)
             return bootstrap.returncode
         personal_added = "Personal key added" in bootstrap.stdout
@@ -323,7 +322,9 @@ def initialize_access(env, initial_password, inputs):
     if access.returncode:
         diagnostic = access.stdout + access.stderr
         if "Host key verification failed" in diagnostic or "HOST IDENTIFICATION HAS CHANGED" in diagnostic:
-            output("error", "Host key rejected. Recheck the console fingerprint.")
+            output("error", "Host key rejected. Verify the current fingerprint in the provider console.")
+        elif denied and not inputs.get("host_fingerprint"):
+            output("error", "For first setup supply the verified console fingerprint and initial credentials.")
         elif access.returncode == 4:
             output("error", "Check SSH address, firewall, port and deployment key.")
         elif "Verify privilege escalation" in diagnostic and "Require administrative access" not in diagnostic:
@@ -334,8 +335,8 @@ def initialize_access(env, initial_password, inputs):
             output("sudo", "Verified")
             output("error", "Inspect the pending lock and account UID before retrying.")
         print(access.stdout + access.stderr, file=sys.stderr)
-        print("Check the verified host, SSH connectivity, SUDO_PASSWORD and pending password lock. "
-              "No temporary secret was deleted.", file=sys.stderr)
+        print("Check SSH and sudo. For first setup or a reinstall, supply the verified console fingerprint.",
+              file=sys.stderr)
         return access.returncode
     output("used", "true" if used else "false")
     if not denied:
@@ -358,6 +359,13 @@ def prepare_inventory_environment(name, variables, environment, inputs=None):
     configured = json.loads(env["DEPLOY_INVENTORY"])["all"]["children"]["development"]["hosts"]["dev01"]
     host = {**variables, **configured,
             "ansible_user": configured["sudo_user"], "dev_host_user": configured["sudo_user"]}
+    if "dev_host_passwordless_sudo" not in variables:
+        # A late change to SUDO_PASSWORD cannot set an existing account's password.
+        # Keep any installed sudo rule until the operator explicitly changes policy.
+        host["dev_host_passwordless_sudo"] = not bool(env.get("ANSIBLE_BECOME_PASS"))
+        host["dev_host_keep_sudo_rule"] = True
+    elif not variables["dev_host_passwordless_sudo"] and not env.get("ANSIBLE_BECOME_PASS"):
+        raise ValueError("This host requires SUDO_PASSWORD because passwordless sudo is disabled.")
     if inputs is None:
         host.pop("dev_host_bootstrap_user", None)
     host.pop("bootstrap_password_secret", None)
@@ -388,7 +396,7 @@ def update_inventory(environment):
             # Syntax, inventory, and runner errors remain failures.
             if access.returncode in (2, 4):
                 message = (f"Skipped {name}: development-account SSH/sudo access is unavailable. "
-                           "Check access, or run Initialize VPS manually for first setup. Bootstrap credentials were not tried.")
+                           "Check access, or run Deploy VPS manually with the console fingerprint for first setup.")
                 print(f"::warning::{message}", flush=True)
                 results.append((name, "Skipped: SSH/sudo access unavailable"))
             else:
@@ -438,36 +446,59 @@ def upload_public_key(inputs, environment):
     return run_playbook(env, "upload-public-key").returncode
 
 
-def main(*, update_only=False, upload_key=False, stage="deploy"):
+def manual_environment(environment, variables, expected):
+    # Secrets and variables are snapshotted at job start. Use only the freshly
+    # verified endpoint and the private runner file when this run created a key.
+    env = environment.copy()
+    if expected:
+        address = variables["ansible_host"].lower()
+        port = variables["ansible_port"]
+        host = address if port == 22 else f"[{address}]:{port}"
+        verified = env.get("VERIFIED_HOST", "")
+        if (not verified.startswith(host + " ssh-ed25519 ") or len(verified.splitlines()) != 1
+                or fingerprint(verified.split(" ", 1)[1]) != expected):
+            raise ValueError("Endpoint or host key changed. Recheck the console fingerprint and restart Deploy VPS.")
+        env["DEPLOY_KNOWN_HOSTS"] = verified
+        if env.get("GENERATED_KEY") == "true":
+            key = Path(env["RUNNER_TEMP"]) / "vps-deploy-key" / "id"
+            if env.get("DEPLOY_SSH_PRIVATE_KEY") or key.is_symlink() or key.stat().st_mode & 0o077:
+                raise ValueError("Unexpected deployment key state. Restart Deploy VPS.")
+            env["DEPLOY_SSH_PRIVATE_KEY"] = key.read_text()
+    return env
+
+
+def main(*, update_only=False, upload_key=False, stage="access"):
     try:
         if update_only:
             return update_inventory(dict(os.environ))
         with open(os.environ["GITHUB_EVENT_PATH"]) as event_file:
-            event = json.load(event_file)
-        inputs = workflow_inputs(event)
+            inputs = workflow_inputs(json.load(event_file))
         if upload_key:
             return upload_public_key(inputs, os.environ)
-        name, variables = resolve_target(inputs.get("server_address"), validate_sudo_user(inputs.get("sudo_user", "dev")))
+
+        inputs.setdefault("sudo_user", "dev")
+        inputs["bootstrap_user"] = inputs.get("bootstrap_user") or "debian"
+        user = validate_sudo_user(inputs["sudo_user"])
+        expected = inputs.get("host_fingerprint", "")
+        password = inputs.pop("bootstrap_password", "")
+        if stage != "site":
+            validate_initial_login(password, inputs["bootstrap_user"], user, os.environ.get("SUDO_PASSWORD"))
+            if password and not expected:
+                raise ValueError("Supply the verified console fingerprint with the initial password.")
+        name, variables = resolve_target(inputs.get("server_address"), user)
         port = target_port(inputs, variables, os.environ)
         variables = {**variables, "ansible_port": port}
         if stage == "resolve":
             return resolve_endpoint(inputs, variables, os.environ)
-        environment = dict(os.environ)
-        # Do not let key validation or any key-only probe inherit the temporary password.
-        password = os.environ.pop("BOOTSTRAP_PASSWORD", "") if stage == "initialize" else ""
-        environment.pop("BOOTSTRAP_PASSWORD", None)
-        if stage in ("initialize", "initialized-deploy"):
-            address = variables["ansible_host"].lower()
-            host = address if port == 22 else f"[{address}]:{port}"
-            if not environment.get("VERIFIED_HOST", "").startswith(host + " ssh-ed25519 "):
-                raise ValueError("Endpoint changed. Restart Initialize VPS to verify the fingerprint.")
-            environment["DEPLOY_KNOWN_HOSTS"] = environment["VERIFIED_HOST"]
-            if stage == "initialized-deploy":
-                inputs = {**inputs, "user_public_key": ""}
+
+        environment = manual_environment(dict(os.environ), variables, expected)
+        if stage == "site":
+            inputs.pop("user_public_key", None)
         env = prepare_inventory_environment(name, variables, environment, inputs=inputs)
-        if stage == "initialize":
+        if stage == "access":
             return initialize_access(env, password, inputs)
-        return configure_server(env)
+        print("Configuring the server through development-user SSH key access.", flush=True)
+        return run_playbook(env, "site").returncode
     except (OSError, KeyError, json.JSONDecodeError, subprocess.TimeoutExpired):
         print("Could not prepare deployment inputs or run the deployment tools.", file=sys.stderr)
         return 1
@@ -478,8 +509,8 @@ def main(*, update_only=False, upload_key=False, stage="deploy"):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args in (["--resolve"], ["--initialize"], ["--initialized-deploy"]):
+    if args in (["--resolve"], ["--access"], ["--site"]):
         raise SystemExit(main(stage=args[0][2:]))
-    if args not in ([], ["--update-inventory"], ["--upload-public-key"]):
+    if args not in (["--update-inventory"], ["--upload-public-key"]):
         raise SystemExit("Unsupported workflow runner argument.")
     raise SystemExit(main(update_only=args == ["--update-inventory"], upload_key=args == ["--upload-public-key"]))
