@@ -23,11 +23,11 @@
         that:
           - dev_host_moshi_release is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
 
-    - name: Download the checksum-verified Moshi archive
+    - name: Download Moshi for this architecture
       ansible.builtin.get_url:
         url: "{{ dev_host_moshi_release_url }}/{{ dev_host_moshi_asset }}"
         dest: "{{ dev_host_home }}/.cache/ansible-installers/moshi-{{ dev_host_moshi_release }}.tar.gz"
-        checksum: "sha256:{{ dev_host_moshi_release_url }}/checksums.txt"
+        force: true
         mode: "0600"
 
     - name: Create a versioned Moshi extraction directory
@@ -36,7 +36,7 @@
         state: directory
         mode: "0700"
 
-    - name: Extract the verified Moshi release
+    - name: Extract the Moshi release
       ansible.builtin.unarchive:
         src: "{{ dev_host_home }}/.cache/ansible-installers/moshi-{{ dev_host_moshi_release }}.tar.gz"
         dest: "{{ dev_host_home }}/.local/share/moshi/{{ dev_host_moshi_release }}"

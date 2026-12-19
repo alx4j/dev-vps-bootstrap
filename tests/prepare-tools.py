@@ -1,8 +1,10 @@
 """Seed an interrupted Go install and existing Bash login customization."""
 
+import json
 import os
 from pathlib import Path
 import pwd
+import sys
 
 import yaml
 
@@ -11,8 +13,17 @@ assert account.pw_name == "ansibletest", "Run only as the disposable test accoun
 login_profile = Path(account.pw_dir) / ".bash_profile"
 with login_profile.open("a") as profile:
     profile.write("\nexport ANSIBLE_TEST_LOGIN_MARKER=preserved\n")
-defaults = yaml.safe_load((Path(__file__).resolve().parents[1] / "roles/dev_host/defaults/main.yml").read_text())
-version = defaults["dev_host_go_version"]
+role = Path(__file__).resolve().parents[1] / "roles/dev_host"
+sys.path.insert(0, str(role / "files"))
+import tool_versions
+
+# Compare the real shell commands against the releases available at test start.
+defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+requested = {key.removeprefix("dev_host_").removesuffix("_version"): value
+             for key, value in defaults.items() if key.endswith("_version")}
+expected = tool_versions.resolve(requested, os.uname().machine)
+(Path(account.pw_dir) / ".expected-tool-versions.json").write_text(json.dumps(expected))
+version = expected["go"]
 architecture = defaults["dev_host_go_architectures"][os.uname().machine]
 root = Path(account.pw_dir) / ".local/share/go"
 binary = root / version / "go/bin/go"

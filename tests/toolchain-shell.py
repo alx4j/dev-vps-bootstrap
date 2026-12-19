@@ -9,14 +9,12 @@ import subprocess
 import sys
 import tomllib
 
-import yaml
-
 
 def main():
     account = pwd.getpwuid(os.getuid())
     assert account.pw_name == "ansibletest", "Run inside the disposable tools container"
     home = Path(account.pw_dir)
-    defaults = yaml.safe_load((Path(__file__).resolve().parents[1] / "roles/dev_host/defaults/main.yml").read_text())
+    expected_versions = json.loads((home / ".expected-tool-versions.json").read_text())
     projects = home / (os.environ.get("PROJECTS_DIR") or "projects")
     fixture = projects / "toolchain-fixture"
     go_project = fixture / "go-project"
@@ -35,7 +33,7 @@ def main():
         go_project / "main.go": 'package main\nimport "fmt"\nfunc main() { fmt.Println("go-build-ok") }\n',
         rust_project / "Cargo.toml": '[package]\nname = "ansible-rust-fixture"\nversion = "0.1.0"\nedition = "2021"\n',
         rust_project / "src/main.rs": 'fn main() { println!("cargo-build-ok"); }\n',
-        rust_project / "rust-toolchain.toml": f'[toolchain]\nchannel = "{defaults["dev_host_rust_version"]}"\n',
+        rust_project / "rust-toolchain.toml": f'[toolchain]\nchannel = "{expected_versions["rust"]}"\n',
     }
     for path, content in files.items():
         if prepare:
@@ -81,11 +79,11 @@ herdr --version
 bun --version
 python3 -c 'import json, os; print(json.dumps(os.environ["PATH"].split(":")))'
 ''', *options)
-        assert "go version go" + defaults["dev_host_go_version"] + " " in output, output
-        assert "rustc " + defaults["dev_host_rust_version"] + " " in output, output
-        assert "cargo " + defaults["dev_host_rust_version"] + " " in output, output
-        assert "herdr " + defaults["dev_host_herdr_version"] in output, output
-        assert defaults["dev_host_bun_version"] in output.splitlines(), output
+        assert "go version go" + expected_versions["go"] + " " in output, output
+        assert "rustc " + expected_versions["rust"] + " " in output, output
+        assert "cargo " + expected_versions["rust"] + " " in output, output
+        assert "herdr " + expected_versions["herdr"] in output, output
+        assert expected_versions["bun"] in output.splitlines(), output
         path = json.loads(output.splitlines()[-1])
         for directory in {str(binary.parent) for binary in commands.values()} | {str(home / "go/bin")}:
             assert path.count(directory) == 1, path

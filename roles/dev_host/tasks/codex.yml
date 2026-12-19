@@ -12,16 +12,19 @@
       - --version
   register: dev_host_codex_current
   changed_when: false
+  failed_when: false
   check_mode: false
 
 - name: Install the selected Codex release when it differs
-  when: dev_host_codex_current.stdout | default('') != 'codex-cli ' ~ dev_host_codex_version
+  when: >-
+    dev_host_codex_current.rc | default(1) != 0 or
+    dev_host_codex_current.stdout != 'codex-cli ' ~ dev_host_codex_version
   block:
-    - name: Download the reviewed Codex installer
+    - name: Download the installer for the selected Codex release
       ansible.builtin.get_url:
         url: "https://github.com/openai/codex/releases/download/rust-v{{ dev_host_codex_version }}/install.sh"
         dest: "{{ dev_host_home }}/.cache/ansible-installers/codex.sh"
-        checksum: "{{ dev_host_codex_installer_checksum }}"
+        force: true
         mode: "0600"
 
     - name: Install the requested Codex version

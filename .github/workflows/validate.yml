@@ -66,14 +66,7 @@ jobs:
             requirements-dev.txt
       - name: Install validation tools
         run: scripts/setup
-      - name: Cache checksum-verified tool installers
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/tool-installers
-          key: ${{ runner.os }}-${{ runner.arch }}-tool-installers-${{ hashFiles('roles/dev_host/defaults/main.yml') }}
       - name: Bootstrap and verify the disposable hosted VM
-        env:
-          TOOL_INSTALLER_CACHE: ${{ runner.temp }}/tool-installers
         run: scripts/test-vm
 
   validate:

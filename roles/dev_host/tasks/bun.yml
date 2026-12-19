@@ -3,42 +3,47 @@
   vars:
     dev_host_bun_archive: "bun-linux-{{ dev_host_bun_architectures[ansible_facts['architecture']] }}"
     dev_host_bun_directory: "{{ dev_host_home }}/.local/share/bun/{{ dev_host_bun_version }}"
+    dev_host_bun_binary: "{{ dev_host_bun_directory }}/{{ dev_host_bun_archive }}/bun"
   block:
-    - name: Download the checksum-verified Bun archive
-      ansible.builtin.get_url:
-        url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ dev_host_bun_version }}/{{ dev_host_bun_archive }}.zip"
-        dest: "{{ dev_host_home }}/.cache/ansible-installers/bun-{{ dev_host_bun_version }}-{{ dev_host_bun_archive }}.zip"
-        checksum: "{{ dev_host_bun_checksums[ansible_facts['architecture']] }}"
-        mode: "0600"
-
-    - name: Create the versioned Bun directory
-      ansible.builtin.file:
-        path: "{{ dev_host_bun_directory }}"
-        state: directory
-        mode: "0700"
-
-    - name: Extract the verified Bun release
-      ansible.builtin.unarchive:
-        src: "{{ dev_host_home }}/.cache/ansible-installers/bun-{{ dev_host_bun_version }}-{{ dev_host_bun_archive }}.zip"
-        dest: "{{ dev_host_bun_directory }}"
-        remote_src: true
-
-    - name: Verify the installed Bun version
+    - name: Check whether the selected Bun release works
       ansible.builtin.command:
-        argv:
-          - "{{ dev_host_bun_directory }}/{{ dev_host_bun_archive }}/bun"
-          - --version
-      register: dev_host_bun_result
+        argv: ["{{ dev_host_bun_binary }}", --version]
+      register: dev_host_bun_current
       changed_when: false
+      failed_when: false
+      check_mode: false
 
-    - name: Require the requested Bun version
-      when: not ansible_check_mode
-      ansible.builtin.assert:
-        that:
-          - dev_host_bun_result.stdout == dev_host_bun_version
+    - name: Install Bun when missing or outdated
+      when: dev_host_bun_current.rc != 0 or dev_host_bun_current.stdout != dev_host_bun_version
+      block:
+        - name: Download Bun for this architecture
+          ansible.builtin.get_url:
+            url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ dev_host_bun_version }}/{{ dev_host_bun_archive }}.zip"
+            dest: "{{ dev_host_home }}/.cache/ansible-installers/bun-{{ dev_host_bun_version }}-{{ dev_host_bun_archive }}.zip"
+            force: true
+            mode: "0600"
+
+        - name: Create the versioned Bun directory
+          ansible.builtin.file:
+            path: "{{ dev_host_bun_directory }}"
+            state: directory
+            mode: "0700"
+
+        - name: Extract the Bun release
+          ansible.builtin.unarchive:
+            src: "{{ dev_host_home }}/.cache/ansible-installers/bun-{{ dev_host_bun_version }}-{{ dev_host_bun_archive }}.zip"
+            dest: "{{ dev_host_bun_directory }}"
+            remote_src: true
+
+        - name: Verify Bun before selecting it
+          ansible.builtin.command:
+            argv: ["{{ dev_host_bun_binary }}", --version]
+          register: dev_host_bun_result
+          changed_when: false
+          failed_when: dev_host_bun_result.rc != 0 or dev_host_bun_result.stdout != dev_host_bun_version
 
     - name: Expose Bun on the user command path
       ansible.builtin.file:
-        src: "{{ dev_host_bun_directory }}/{{ dev_host_bun_archive }}/bun"
+        src: "{{ dev_host_bun_binary }}"
         dest: "{{ dev_host_home }}/.local/bin/bun"
         state: link

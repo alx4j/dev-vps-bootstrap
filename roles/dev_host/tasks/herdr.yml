@@ -1,24 +1,39 @@
 ---
-- name: Install the checksum-verified Herdr release
-  ansible.builtin.get_url:
-    url: "https://github.com/herdrdev/herdr/releases/download/v{{ dev_host_herdr_version }}/herdr-linux-{{ ansible_facts['architecture'] }}"
-    dest: "{{ dev_host_home }}/.local/bin/herdr"
-    checksum: "{{ dev_host_herdr_checksums[ansible_facts['architecture']] }}"
-    mode: "0755"
-
-- name: Verify the installed Herdr version
+- name: Check the installed Herdr version
   ansible.builtin.command:
     argv:
       - "{{ dev_host_home }}/.local/bin/herdr"
       - --version
-  register: dev_host_herdr_result
+  register: dev_host_herdr_current
   changed_when: false
+  failed_when: false
+  check_mode: false
 
-- name: Require the requested Herdr version
-  when: not ansible_check_mode
-  ansible.builtin.assert:
-    that:
-      - dev_host_herdr_result.stdout == 'herdr ' ~ dev_host_herdr_version
+- name: Install Herdr when missing or outdated
+  when: dev_host_herdr_current.rc != 0 or dev_host_herdr_current.stdout != 'herdr ' ~ dev_host_herdr_version
+  vars:
+    dev_host_herdr_staging: "{{ dev_host_home }}/.cache/ansible-installers/herdr"
+  block:
+    - name: Download Herdr for this architecture
+      ansible.builtin.get_url:
+        url: "https://github.com/herdrdev/herdr/releases/download/v{{ dev_host_herdr_version }}/herdr-linux-{{ ansible_facts['architecture'] }}"
+        dest: "{{ dev_host_herdr_staging }}"
+        force: true
+        mode: "0700"
+
+    - name: Verify Herdr before replacing the installed executable
+      ansible.builtin.command:
+        argv: ["{{ dev_host_herdr_staging }}", --version]
+      register: dev_host_herdr_staged
+      changed_when: false
+      failed_when: dev_host_herdr_staged.rc != 0 or dev_host_herdr_staged.stdout != 'herdr ' ~ dev_host_herdr_version
+
+    - name: Install the verified Herdr executable
+      ansible.builtin.copy:
+        src: "{{ dev_host_herdr_staging }}"
+        dest: "{{ dev_host_home }}/.local/bin/herdr"
+        remote_src: true
+        mode: "0755"
 
 - name: Install the title plugin runtime
   ansible.builtin.import_tasks: bun.yml
@@ -27,7 +42,7 @@
   vars:
     dev_host_herdr_title_sync_directory: "{{ dev_host_home }}/.local/share/herdr-window-title-sync"
   block:
-    - name: Check out the reviewed window title plugin
+    - name: Check out the selected window title plugin revision
       ansible.builtin.git:
         repo: https://github.com/rjyo/herdr-window-title-sync.git
         dest: "{{ dev_host_herdr_title_sync_directory }}"

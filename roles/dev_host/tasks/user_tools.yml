@@ -1,4 +1,39 @@
 ---
+- name: Resolve stable tool releases before installing anything
+  vars:
+    dev_host_requested_versions:
+      java: "{{ dev_host_java_version }}"
+      gradle: "{{ dev_host_gradle_version }}"
+      go: "{{ dev_host_go_version }}"
+      gopls: "{{ dev_host_gopls_version }}"
+      rust: "{{ dev_host_rust_version }}"
+      rustup: "{{ dev_host_rustup_version }}"
+      serena: "{{ dev_host_serena_version }}"
+      codex: "{{ dev_host_codex_version }}"
+      herdr: "{{ dev_host_herdr_version }}"
+      bun: "{{ dev_host_bun_version }}"
+  ansible.builtin.script:
+    cmd: "tool_versions.py {{ dev_host_requested_versions | to_json | quote }}"
+    executable: /usr/bin/python3
+  register: dev_host_releases
+  changed_when: false
+  check_mode: false
+
+- name: Use the same release for installation and verification
+  vars:
+    dev_host_versions: "{{ dev_host_releases.stdout | from_json }}"
+  ansible.builtin.set_fact:
+    dev_host_java_version: "{{ dev_host_versions.java }}"
+    dev_host_gradle_version: "{{ dev_host_versions.gradle }}"
+    dev_host_go_version: "{{ dev_host_versions.go }}"
+    dev_host_gopls_version: "{{ dev_host_versions.gopls }}"
+    dev_host_rust_version: "{{ dev_host_versions.rust }}"
+    dev_host_rustup_version: "{{ dev_host_versions.rustup }}"
+    dev_host_serena_version: "{{ dev_host_versions.serena }}"
+    dev_host_codex_version: "{{ dev_host_versions.codex }}"
+    dev_host_herdr_version: "{{ dev_host_versions.herdr }}"
+    dev_host_bun_version: "{{ dev_host_versions.bun }}"
+
 - name: Create the projects directory
   ansible.builtin.import_tasks: projects.yml
 

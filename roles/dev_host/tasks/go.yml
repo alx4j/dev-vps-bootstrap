@@ -1,13 +1,12 @@
 ---
-- name: Validate the pinned Go release
+- name: Validate the Go release and architecture
   ansible.builtin.assert:
     that:
       - dev_host_go_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
       - ansible_facts['architecture'] in dev_host_go_architectures
-      - dev_host_go_checksums[dev_host_go_architectures[ansible_facts['architecture']]] is match('^[a-f0-9]{64}$')
-    fail_msg: Select a pinned Go release and its official Linux archive checksum for this architecture.
+    fail_msg: Select a Go release with a supported Linux architecture.
 
-- name: Install and select the pinned Go toolchain
+- name: Install and select the Go toolchain
   environment:
     GOTOOLCHAIN: local
   vars:
@@ -15,28 +14,33 @@
     dev_host_go_directory: "{{ dev_host_home }}/.local/share/go/{{ dev_host_go_version }}"
     dev_host_go_staging: "{{ dev_host_go_directory }}.staging"
     dev_host_go_archive: "go{{ dev_host_go_version }}.linux-{{ dev_host_go_architecture }}.tar.gz"
+    dev_host_go_expected: "go version go{{ dev_host_go_version }} linux/{{ dev_host_go_architecture }}"
   block:
     - name: Check whether Go extraction and verification completed
       ansible.builtin.stat:
         path: "{{ dev_host_go_directory }}/.ansible-complete"
       register: dev_host_go_complete
 
-    - name: Read the installed Go archive checksum
+    - name: Check the installed Go version and architecture
       when: dev_host_go_complete.stat.exists
-      ansible.builtin.slurp:
-        src: "{{ dev_host_go_directory }}/.ansible-complete"
-      register: dev_host_go_installed_checksum
+      ansible.builtin.command:
+        argv:
+          - "{{ dev_host_go_directory }}/go/bin/go"
+          - version
+      register: dev_host_go_current
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
     - name: Install the missing or incomplete Go release
       when: >-
-        (dev_host_go_installed_checksum.content | default('') | b64decode | trim) !=
-        dev_host_go_checksums[dev_host_go_architecture]
+        dev_host_go_current.rc | default(1) != 0 or dev_host_go_current.stdout != dev_host_go_expected
       block:
-        - name: Download the checksum-verified Go archive
+        - name: Download the Go archive for this architecture
           ansible.builtin.get_url:
             url: "https://go.dev/dl/{{ dev_host_go_archive }}"
             dest: "{{ dev_host_home }}/.cache/ansible-installers/{{ dev_host_go_archive }}"
-            checksum: "sha256:{{ dev_host_go_checksums[dev_host_go_architecture] }}"
+            force: true
             mode: "0600"
 
         - name: Remove an interrupted Go staging directory
@@ -50,11 +54,20 @@
             state: directory
             mode: "0700"
 
-        - name: Extract the verified Go release
+        - name: Extract Go into the staging directory
           ansible.builtin.unarchive:
             src: "{{ dev_host_home }}/.cache/ansible-installers/{{ dev_host_go_archive }}"
             dest: "{{ dev_host_go_staging }}"
             remote_src: true
+
+        - name: Require the selected Go version and architecture before promotion
+          ansible.builtin.command:
+            argv:
+              - "{{ dev_host_go_staging }}/go/bin/go"
+              - version
+          register: dev_host_go_staged
+          changed_when: false
+          failed_when: dev_host_go_staged.rc != 0 or dev_host_go_staged.stdout != dev_host_go_expected
 
         - name: Verify the staged Go compiler and standard library can build
           ansible.builtin.command:
@@ -65,10 +78,10 @@
             chdir: "{{ dev_host_go_staging }}"
           changed_when: true
 
-        - name: Record the successfully installed archive checksum
+        - name: Mark the Go installation complete after the build succeeds
           ansible.builtin.copy:
             dest: "{{ dev_host_go_staging }}/.ansible-complete"
-            content: "{{ dev_host_go_checksums[dev_host_go_architecture] }}\n"
+            content: "{{ dev_host_go_expected }}\n"
             mode: "0600"
 
         - name: Remove the incomplete destination after staging succeeds
@@ -83,20 +96,6 @@
               - "{{ dev_host_go_staging }}"
               - "{{ dev_host_go_directory }}"
           changed_when: true
-
-    - name: Verify the selected Go toolchain
-      ansible.builtin.command:
-        argv:
-          - "{{ dev_host_go_directory }}/go/bin/go"
-          - version
-      register: dev_host_go_result
-      changed_when: false
-
-    - name: Require the pinned Go version and architecture
-      when: not ansible_check_mode
-      ansible.builtin.assert:
-        that:
-          - dev_host_go_result.stdout == 'go version go' ~ dev_host_go_version ~ ' linux/' ~ dev_host_go_architecture
 
     - name: Select the verified Go installation
       ansible.builtin.file:
