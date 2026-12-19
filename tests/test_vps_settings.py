@@ -109,7 +109,7 @@ class SettingsTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         runtime = tempfile.TemporaryDirectory()
         self.addCleanup(runtime.cleanup)
-        self.key_path = Path(runtime.name) / "vps-deploy-key" / "id"
+        self.runtime = Path(runtime.name)
         self.outputs = {}
         patch.object(settings, "output", side_effect=self.outputs.__setitem__).start()
         self.token = "synthetic-token"
@@ -202,16 +202,18 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 self.client.prepare()
         self.assertFalse(self.generated)
-        self.assertFalse(self.key_path.exists())
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
-    def test_generated_key_remains_private_and_available_to_later_steps(self):
+    def test_missing_token_names_the_correct_environment(self):
+        with self.assertRaisesRegex(ValueError, "GH_BOOTSTRAP_TOKEN in the bootstrap environment"):
+            settings.Settings()
+
+    def test_generated_key_is_private_and_removed_before_deploy(self):
         self.client.prepare()
         self.assertEqual(self.outputs, {"key": "Generated", "hosts": "Added"})
-        self.assertTrue(self.key_path.read_bytes() == self.stored_key)
-        self.assertEqual(self.key_path.parent.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(self.key_path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(list(self.key_path.parent.iterdir()), [self.key_path])
+        self.assertIn(b"OPENSSH PRIVATE KEY", self.stored_key)
         self.assertFalse(self.generated[0].parent.exists())
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_reinstall_updates_only_selected_host_and_reuses_key(self):
         saved = f"demo {key(1)}\nother {key(2)}\n"
@@ -225,7 +227,7 @@ class SettingsTests(unittest.TestCase):
         self.request.assert_called_with("variables/" + settings.HOSTS, "PATCH", body, 204)
         self.assertEqual(self.outputs, {"key": "Reused", "hosts": "Replaced"})
         self.assertFalse(self.generated)
-        self.assertFalse(self.key_path.exists())
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_changed_hosts_abort_before_variable_write_and_remove_temporary_key(self):
         def changed_hosts(path, *args):
@@ -237,7 +239,7 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Known hosts changed"):
             self.client.prepare()
         self.assertFalse(self.generated[0].parent.exists())
-        self.assertFalse(self.key_path.exists())
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
     def test_missing_verified_line_stops_before_generation(self):
         os.environ["VERIFIED_HOST"] = ""

@@ -122,7 +122,7 @@ class Settings:
         self.token = os.environ.pop("GH_BOOTSTRAP_TOKEN", "")
         self.repo = os.environ["GITHUB_REPOSITORY"]
         if not self.token:
-            raise ValueError(API_ERROR)
+            raise ValueError("Set GH_BOOTSTRAP_TOKEN in the bootstrap environment or check its Doppler sync.")
 
     def request(self, path, method="GET", body=None, expected=200):
         url = f"https://api.github.com/repos/{self.repo}/environments/development/{path}"
@@ -205,12 +205,6 @@ class Settings:
                 else:
                     self.request("variables", "POST", body, 201)
             output("hosts", status)
-            if key == "Generated":
-                # GitHub snapshots secrets at job start. Keep the new key private
-                # for the remaining steps and let the workflow remove it on exit.
-                target = Path(os.environ["RUNNER_TEMP"]) / "vps-deploy-key"
-                target.mkdir(mode=0o700)
-                (Path(directory) / "id").rename(target / "id")
 
 
 if __name__ == "__main__":
