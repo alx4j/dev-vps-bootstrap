@@ -1,35 +1,46 @@
-# Update tools and roll changes out
+# How updates work
 
-Open a PR with the new version and its verification data together. The same pins are used on new and existing hosts. A successful validation of a merged change can update every reachable inventory server.
+Each deployment looks up the latest stable releases. **Rerunning the same playbook can install newer tools.** A new upstream release alone does not trigger a deployment.
 
-## Dependabot
+## Update one VPS now
 
-Dependabot checks GitHub Actions and Python requirements on Mondays at 08:00 UTC. It groups patch and minor releases by ecosystem, opens separate PRs for major releases, and keeps up to three version-update PRs open per ecosystem. It needs no deployment credentials for these dependencies.
+[Run Deploy VPS](github-deployment.md#update-one-server) with the server address or alias. Leave the password and fingerprint blank. Locally, [run `site.yml` with `--limit`](development.md#configure-or-update-the-server).
 
-Review release notes before merging. Ansible minor releases can change playbook behavior, so check their porting notes too. Enable alerts and security updates in the repository settings if you want security PRs outside the weekly schedule. Ansible collections and host tools use the manual process below. [Schedule and groups](../.github/dependabot.yml) · [Ansible porting guides](https://docs.ansible.com/projects/ansible/latest/porting_guides/porting_guides.html)
+Open a fresh shell and check the version, for example `go version` or `gradle --version`. [Restart Herdr](herdr.md#versions) only after saving your work.
 
-## Change the right pins together
+## Hold or roll back a tool on one VPS
 
-| Component | What to edit |
-| --- | --- |
-| Controller and tests | `requirements.txt` for Ansible core, `requirements-dev.txt` for lint, `requirements.yml` for collections including transitive dependencies. Keep Python 3.13 compatibility. The controller and container share the core pin. |
-| Java, jenv, Gradle | Use an exact SDKMAN identifier for `dev_host_java_version`. Adjust `dev_host_jenv_java_alias` for a new Java major. Pin jenv to a reviewed commit in `dev_host_jenv_revision` and set `dev_host_gradle_version` for Gradle. |
-| Go | Update `dev_host_go_version` and both official Linux archive SHA-256 values in `dev_host_go_checksums`. |
-| Rust and rustup | `dev_host_rust_version` selects the compiler, standard library, and Cargo. A rustup upgrade changes `dev_host_rustup_version` and both installer checksums. |
-| Codex and installers | Update `dev_host_codex_version` for the CLI. Review changed SDKMAN or Codex installer scripts before updating their SHA-256 pins. |
-| Herdr and Bun | Update `dev_host_herdr_version` and `dev_host_herdr_checksums` from Herdr's release manifest. For Bun, update `dev_host_bun_version` and `dev_host_bun_checksums` from the release's `SHASUMS256.txt`. Cover both Linux architectures. |
-| Herdr window titles | Set `dev_host_herdr_title_sync_revision` to a reviewed commit from `rjyo/herdr-window-title-sync`. |
-| TokenEconomizer | Update `tokeneconomizer_revision` and verify the packaged plugin and hooks with the pinned Codex CLI. |
-| Codex toolkit | The managed checkout follows the toolkit's `main` on bootstrap. Ship new plugin versions through the toolkit repository. [Toolkit update steps](agent-toolkit.md#3-publish-a-toolkit-change) |
-| Moshi | Fresh installs fetch the current release and verify its checksum manifest. Existing installs keep their automatic updater and settings. Check hook compatibility when changing related tools. |
+In the [development inventory](../inventories/development/hosts.yml), put an exact version under your existing host in `development.hosts`. For example, to hold Gradle at 9.2.1, replace the host's `{}` with this indented setting.
 
-Find the exact pins in the [host defaults](../roles/dev_host/defaults/main.yml) and [TokenEconomizer defaults](../roles/tokeneconomizer/defaults/main.yml). Use `sdk list java`, [Go download metadata](https://go.dev/dl/?mode=json), the [Rust stable manifest](https://static.rust-lang.org/dist/channel-rust-stable.toml), [rustup releases](https://github.com/rust-lang/rustup/releases), and the [Herdr release manifest](https://herdr.dev/latest.json) to identify the artifacts. Investigate a checksum mismatch before accepting a new value.
+```yaml
+dev@vps.example.com:
+  dev_host_gradle_version: "9.2.1"
+```
 
-## Verify and roll out
+- **Change or roll back** by entering a different available release and deploying again. Reverting a commit that still uses `latest` will look up the newest version again.
+- **Resume updates** by setting the value to `"latest"` or removing the override. Keep the host entry, using `{}` if it has no other settings.
 
-1. Edit the pins on a branch, then run `scripts/setup` and `scripts/check`.
-2. For a host tool change, run `scripts/test-tools-container`. It checks real installs, command lookup, builds, repair of an incomplete Go installation, and the second playbook run. [Verification guide](development.md#verification)
-3. Open a PR and review the results, including the hosted VM run. The VM applies the configuration twice and checks that services stay running on the second pass.
-4. Merge when `validate` passes. Watch **Deploy VPS** after validation on `main` and read the status of each server. The same workflow supports manual first setup and updates to a single server. [Read the job summary](github-deployment.md#3-apply-later-changes)
+Use the lowercase tool name in `dev_host_<tool>_version`. [See all settings](../roles/dev_host/defaults/main.yml)
 
-Go and SDKMAN upgrades keep older installation directories. Existing project version files and unrelated SSH keys retain their ownership. To switch the running Herdr server to its new binary, finish any active work before restarting the session. [Herdr upgrades](herdr.md#versions)
+- For Gradle, Go, Rust, rustup, Serena, Codex, Herdr and Bun, use the quoted release number without a leading `v`.
+- For `dev_host_gopls_version`, keep the leading `v` and choose a release compatible with your Go version.
+- For `dev_host_java_version`, use the full Zulu identifier from `sdk list java`. The default tracks the newest [Zulu 25 LTS build](configuration.md#java-selection).
+
+## Check a change before rollout
+
+[Pull request checks](development.md#verification) use disposable machines. The second playbook run must report zero changes. CI and deployment look up releases separately.
+
+Once the current push to `main` passes validation, **Deploy VPS** tries every registered server. The override applies only to its host. Check [each server's result](github-deployment.md#update-all-registered-servers), including skips.
+
+## Retry or reinstall
+
+- If a run reports `Cannot resolve` for a tool, retry when its release source recovers or [select an exact version](#hold-or-roll-back-a-tool-on-one-vps). After SSH and sudo are verified, [retry with the address alone](#update-one-vps-now).
+- After an OS reinstall, [verify the new fingerprint and restore access](github-deployment.md#reinstalled-vps). A fresh install uses your inventory overrides and current releases for `latest`.
+
+## What updates separately
+
+- SDKMAN uses its current official installer on first setup and runs `sdk selfupdate` on later deployments. Moshi installs the current release when missing, then uses its own updater. APT follows the distribution's unattended upgrade policy.
+- jenv, the Herdr title plugin and [TokenEconomizer](tokeneconomizer.md) use reviewed Git commits. The [Codex toolkit](agent-toolkit.md) follows its own `main` branch.
+- Ansible and its collections use fixed versions. [Dependabot](../.github/dependabot.yml) checks Python packages and GitHub Actions weekly.
+
+Downloads rely on upstream HTTPS. The project keeps no installer checksums. TLS certificate checks, SDKMAN's own validation and SSH host fingerprint checks stay enabled.

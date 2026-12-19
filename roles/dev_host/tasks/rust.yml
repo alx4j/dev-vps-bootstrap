@@ -1,13 +1,11 @@
 ---
-- name: Validate the pinned Rust installer inputs
+- name: Validate the Rust versions and architecture
   ansible.builtin.assert:
     that:
       - dev_host_rust_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
       - dev_host_rustup_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
       - ansible_facts['architecture'] in dev_host_rustup_architectures
-      - ansible_facts['architecture'] in dev_host_rustup_checksums
-      - dev_host_rustup_checksums.get(ansible_facts['architecture'], '') is match('^sha256:[a-f0-9]{64}$')
-    fail_msg: Select exact Rust and rustup versions with a reviewed installer checksum for this architecture.
+    fail_msg: Select Rust and rustup releases for a supported Linux architecture.
 
 - name: Install and select the user Rust toolchain
   environment:
@@ -50,7 +48,7 @@
       failed_when: false
       check_mode: false
 
-    - name: Install or repair the pinned rustup and tool proxies
+    - name: Install or repair rustup and its tool proxies
       when: >-
         (dev_host_rustup_current.stdout | default('')).split(' ')[0:2] !=
         ['rustup', dev_host_rustup_version] or
@@ -58,13 +56,11 @@
         not dev_host_cargo_proxy.stat.exists or
         not dev_host_rustup_settings_file.stat.exists
       block:
-        - name: Download the verified rustup executable
+        - name: Download rustup for this architecture
           ansible.builtin.get_url:
-            url: >-
-              https://static.rust-lang.org/rustup/archive/{{ dev_host_rustup_version }}/{{
-              dev_host_rustup_architectures[ansible_facts['architecture']] }}/rustup-init
+            url: "https://static.rust-lang.org/rustup/archive/{{ dev_host_rustup_version }}/{{ dev_host_rust_target }}/rustup-init"
             dest: "{{ dev_host_home }}/.cache/ansible-installers/rustup-init"
-            checksum: "{{ dev_host_rustup_checksums[ansible_facts['architecture']] }}"
+            force: true
             mode: "0700"
 
         - name: Initialize rustup without changing shell startup files
@@ -101,7 +97,7 @@
               - disable
           changed_when: true
 
-        - name: Check the pinned Rust compiler
+        - name: Check the selected Rust compiler
           ansible.builtin.command:
             argv:
               - "{{ dev_host_cargo_bin }}/rustup"
@@ -113,7 +109,7 @@
           changed_when: false
           failed_when: false
 
-        - name: Check the pinned Cargo installation
+        - name: Check Cargo in the selected Rust toolchain
           ansible.builtin.command:
             argv:
               - "{{ dev_host_cargo_bin }}/rustup"
@@ -125,7 +121,7 @@
           changed_when: false
           failed_when: false
 
-        - name: Install the pinned minimal Rust toolchain when incomplete
+        - name: Install the minimal Rust toolchain when missing or incomplete
           when: >-
             dev_host_rustc_current.rc != 0 or dev_host_cargo_current.rc != 0 or
             not dev_host_rustc_current.stdout.startswith('rustc ' ~ dev_host_rust_version ~ ' ') or
@@ -150,7 +146,7 @@
           changed_when: false
           failed_when: false
 
-        - name: Select the pinned default Rust toolchain
+        - name: Select the default Rust toolchain
           when: >-
             dev_host_rust_default.stdout.split(' ')[0] !=
             dev_host_rust_toolchain

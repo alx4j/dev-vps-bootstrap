@@ -1,46 +1,28 @@
 # Development VPS bootstrap
 
-Keep your development environment on a VPS and pick up the same terminal from your laptop or phone. Run one GitHub Actions workflow to set up the server. Open Herdr, pick a project, and start coding. Your shell, build, or Codex session can keep running when you disconnect.
+Set up a Debian or Ubuntu VPS with **GitHub Actions → Deploy VPS**. Start a build or a Codex session in Herdr, disconnect, and pick up the same terminal from your laptop or phone.
 
-## What you get
-
-| When you want to… | What bootstrap sets up |
-| --- | --- |
-| Start work on a project | Git clones the GitHub repositories you tag into a private projects folder. Herdr gives each managed checkout a terminal workspace. Existing branches and edits stay where you left them. |
-| Build and test | Zulu Java 25 and Gradle through SDKMAN, per-project Java selection through jenv, Go, Rust and Cargo, plus Podman and Podman Compose for containers. |
-| Work with Codex | The Codex CLI, a toolkit of skills and global instructions, and TokenEconomizer for per-project tool and usage settings. You authorize your own Codex and ClickUp accounts. |
-| Switch devices | Herdr keeps terminals alive across SSH disconnects. Moshi on your phone can find project workspaces and show agent events. Mosh supports roaming connections. |
-| Use credentials in a command | A local Doppler service passes selected secrets to the program that needs them. It works in SSH, tmux, and Herdr. |
-| Keep the host maintained | A development account with sudo and key-based SSH, daily unattended updates, and verified SSH settings. Automatic reboots and firewall activation are opt-in. |
+**Using a fork?** The [development inventory](inventories/development/hosts.yml) already lists a live server. [Replace or remove its entry](docs/github-deployment.md#choose-what-to-install) before enabling Actions. A validated push to `main` triggers updates for every listed server with working access.
 
 ## Set up your first server
 
-1. **Bring a reachable VPS.** Fork this repository or use a copy you administer. Use Debian or Ubuntu with Python 3, OpenSSH, APT, and systemd. The roles support AMD64 and ARM64. CI exercises Debian 13 and Ubuntu 24.04 on AMD64. Keep access to the provider console while setting up SSH.
-2. **Choose your projects and integrations.** The defaults sync repositories owned by `alx4j` and install that owner's Codex toolkit. For your own VPS, choose your GitHub owner and topic or turn off these integrations. Both enabled integrations need a GitHub credential in Doppler. [Setup choices](docs/github-deployment.md#choose-what-to-install)
-3. **Run Deploy VPS.** Follow the [GitHub and OVHcloud walkthrough](docs/github-deployment.md). Store `GH_BOOTSTRAP_TOKEN` only in GitHub's `bootstrap` environment and keep deployment settings in `development`. On OVHcloud, use the email password in KVM to set a new password for `debian`. Reconnect in KVM and copy the Ed25519 host fingerprint. Enter the address, fingerprint and **new** administrator password in one **Actions → Deploy VPS** form. GitHub retains form inputs, so use a unique temporary password. Optionally paste a personal public key. [Local alternative](docs/development.md#prepare-the-controller)
-4. **Finish the account setup over SSH.** Sign in to Codex, authorize ClickUp in your browser, pair Moshi if you use a phone, and review TokenEconomizer's hooks. [First-login checklist](docs/first-login.md)
+1. [Configure GitHub once](docs/github-deployment.md#1-configure-github). Set up the `bootstrap` and `development` environments. Choose your GitHub projects and Codex toolkit or disable both integrations.
+2. [Open OVHcloud KVM](docs/github-deployment.md#ovhcloud-debian-13). Use the email password to set a new, temporary password for `debian`. Sign in again and copy the server's Ed25519 fingerprint.
+3. [Run Deploy VPS](docs/github-deployment.md#run-deploy-vps). Enter the address, fingerprint and **new** password. Add your personal SSH public key to sign in right away. GitHub retains the password input. Use [local Ansible](docs/development.md#prepare-the-controller) to keep it out of GitHub.
+4. [Sign in and open a project](docs/first-login.md). Connect Codex, ClickUp or Moshi as needed.
 
-For later **Deploy VPS** runs, enter just the address if you use the default account and port. These runs and automatic updates use only `development`. Register automatic update targets as `user@hostname` in the [development inventory](inventories/development/hosts.yml). To add a workstation key later, run **Actions → Upload public SSH key** for the existing username and host.
+## Manage an existing server
 
-## Open your first workspace
+- [Apply updates](docs/github-deployment.md#3-apply-later-changes) with the address alone for the default account and port. Leave the password and fingerprint blank.
+- [Reconnect after a reinstall](docs/github-deployment.md#reinstalled-vps) with a fresh fingerprint and temporary password.
+- [Add a laptop or phone](docs/github-deployment.md#upload-a-public-ssh-key) using **Upload public SSH key**.
+- [Recover a failed deployment](docs/github-deployment.md#recover-a-run) using the run summary.
 
-In the development account's SSH shell, run:
+## What you get
 
-```bash
-cd "$PROJECTS_DIR"
-herdr
-```
+- **Development tools** include Zulu Java 25 LTS and Gradle through SDKMAN, jenv, Go, Rust, Cargo, Bun, Podman and Podman Compose. Deployments look for the latest stable tool releases by default. [How updates work](docs/updates.md)
+- **Persistent terminals** use [Herdr and Moshi](docs/herdr.md) over SSH or Mosh. [Project sync](docs/work-repositories.md) clones tagged repositories and opens workspaces without disturbing local edits.
+- **Codex CLI** comes with [Serena](docs/development.md#navigate-a-project-with-serena) for code navigation, [TokenEconomizer](docs/tokeneconomizer.md) and an optional [shared toolkit](docs/agent-toolkit.md).
+- **Host setup** includes a sudo account, key-based SSH and daily unattended updates. [Configure reboots and the firewall](docs/configuration.md#common-host-overrides) or [connect Doppler](docs/doppler.md) for application secrets.
 
-Pick a project in the sidebar and run `codex` or your usual build command. Press **Ctrl-B, Q** to detach. Reconnect with `herdr` or select the same workspace in Moshi. With project sync disabled, you can create a workspace for any checkout yourself. [Herdr and Moshi guide](docs/herdr.md)
-
-## Make it yours
-
-| I want to… | Guide |
-| --- | --- |
-| Choose a Java version, projects folder, SSH port, or firewall policy | [Host configuration](docs/configuration.md#common-host-overrides) |
-| Add projects, recover an older archive, or change the GitHub owner | [Work repositories](docs/work-repositories.md) |
-| Use a secret from a terminal or rotate the server's access | [Doppler](docs/doppler.md) |
-| Change the skills Codex installs or edit global instructions | [Codex toolkit](docs/agent-toolkit.md) |
-| Adjust tool pruning or repeated-failure prompts | [TokenEconomizer](docs/tokeneconomizer.md) |
-| Update servers, run the tests, or change a tool version | [Deployment](docs/github-deployment.md#3-apply-later-changes) · [Verification](docs/development.md#verification) · [Updates](docs/updates.md) |
-| See how the original host was set up by hand | [Setup history](docs/history/original-host.md) |
+[Run the tests](docs/development.md#verification) · [Original setup notes](docs/history/original-host.md)

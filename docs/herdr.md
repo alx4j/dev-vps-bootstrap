@@ -1,45 +1,48 @@
 # Keep a project terminal running
 
-Start a build or a Codex session in Herdr on your laptop, detach, and open the same workspace on your phone with Moshi. Herdr runs the terminal on the VPS. SSH or Mosh connects your device to it.
+Herdr runs your terminal on the VPS. You can disconnect from SSH or Mosh and return from another device while your build or Codex session keeps running.
 
 ## Open a project workspace
 
-1. After bootstrap, SSH in as the development user and start Herdr.
+1. [Sign in over SSH](first-login.md#connect-over-ssh) as the development user. Run these commands on the VPS.
 
    ```bash
    cd "$PROJECTS_DIR"
    herdr
    ```
 
-2. Select a project in the sidebar. Repository sync creates workspaces for selected projects in the `default` session. New workspaces open a shell in the checkout. Run `codex`, your tests, or your build there.
-3. Press **Ctrl-B, Q** to detach. The shell and its processes keep running on the host. Reconnect with `herdr` or choose the workspace in Moshi's **Herdr** tab.
+2. Select a project in the sidebar. [Project sync](work-repositories.md#project-workspaces) opens a shell in each new checkout. Run `codex`, a test or a build there.
+3. Press **Ctrl-B, Q** to detach. Run `herdr` again or open Moshi's **Herdr** tab to return.
 
-For a manually cloned project, create its workspace from a shell on the host. Replace `my-project` with the directory name of your checkout.
+For a manual clone, replace `my-project` with the checkout's folder name and create a workspace from a VPS shell.
 
 ```bash
 herdr workspace create --cwd "$PROJECTS_DIR/my-project" --label my-project --focus
 ```
 
-Set `work_repositories_herdr_session` to choose a named session for managed projects. Connect with `herdr --session <name>`. Sync reuses existing workspaces and preserves custom names and layouts. After a host reboot, open Herdr or rerun sync to restore the saved layout. Processes that were running before the reboot have ended. [Project synchronization](work-repositories.md#project-workspaces)
+The managed session is `default`. If you changed `work_repositories_herdr_session`, connect with `herdr --session <name>`. Sync preserves custom names and layouts. After a reboot, open Herdr or rerun sync to restore the layout. Start your processes again.
 
 ## Pair the phone once
 
-From an existing SSH connection, run `moshi-hook host setup` and scan the QR code with Moshi's **Easy Pair**. A paired phone can use the Herdr tab immediately. Start Codex **inside** a Herdr workspace so supported Moshi events can include its context. Ansible installs the Moshi user service, Codex hooks, and terminal integration. [Pairing and verification](first-login.md#pair-moshi-with-the-qr-code)
+[Pair Moshi in a private SSH session](first-login.md#pair-moshi-with-the-qr-code). Open the **Herdr** tab on the phone and select your workspace. Start Codex inside that workspace so supported Moshi events can include the terminal context.
 
 ## Find a missing session
 
-If the phone's picker is empty, first run `herdr` on the host. Installation alone starts no project session. Sync starts one when it has managed projects. From a second machine, substitute your saved SSH hostname and check what Moshi can discover.
+1. Run `herdr` on the VPS to start a session. Project sync starts one automatically when it has projects to open. The separate `moshi <directory>` command starts tmux.
+2. From another device, replace `your-server` with your SSH destination. These commands check the same noninteractive shell Moshi uses.
 
-```bash
-ssh your-server 'herdr --version'
-ssh your-server 'moshi-hook mux ls --json'
-```
+   ```bash
+   ssh your-server 'herdr --version'
+   ssh your-server 'moshi-hook mux ls --json'
+   ```
 
-Both noninteractive SSH and the Moshi user service include `~/.local/bin` on PATH. Herdr sessions use a local connection on the host. The separate `moshi <directory>` command launches tmux. To open a Herdr project, use the Herdr command above.
+3. Check for the installed version and a running Herdr session in the JSON output. If either command is missing, check that `~/.local/bin` is on PATH for noninteractive SSH. [Shell settings](configuration.md#go-rust-and-command-lookup)
 
 ## Window titles
 
-The bundled title plugin updates the outer terminal title when you change workspace, tab, or agent. Moshi uses it as the session label. Its fallback can include text from a recent Codex or Claude prompt, which can therefore appear on your phone.
+Moshi uses the outer terminal title as its session label. The title plugin refreshes it when you change workspace, tab or agent. **A recent Codex or Claude prompt can appear on your phone** as a fallback title.
+
+To check the plugin and refresh a running session, run these commands on the VPS.
 
 ```bash
 bun --version
@@ -47,10 +50,15 @@ herdr plugin list
 herdr plugin action invoke rjyo.window-title-sync.refresh
 ```
 
-Refresh requires a running session. For a named session, add `--session <name>` immediately after `herdr`. [Window title plugin](https://github.com/rjyo/herdr-window-title-sync)
+For a named session, add `--session <name>` immediately after `herdr`. [Window title plugin](https://github.com/rjyo/herdr-window-title-sync)
 
 ## Versions
 
-Ansible manages the Herdr binary, Bun, and the title plugin's linked checkout at `~/.local/share/herdr-window-title-sync`. Change their pins in the role defaults. The playbook restores the selected versions and enabled state on later runs. It preserves other plugins, configuration, and live sessions. After upgrading Herdr, finish your running work before using `herdr session stop default` and starting it again to load the new binary.
+[Deployments](updates.md) update Herdr and Bun to the latest stable releases by default. Ansible keeps the title plugin at a reviewed commit and preserves live sessions, other plugins and settings. Moshi uses its own updater and keeps your pairing.
 
-Moshi installs the current checksum-verified release on fresh hosts and keeps its updater, settings, and existing pairing. [Tool update guide](updates.md) · [Herdr in Moshi](https://getmoshi.app/docs/herdr) · [Herdr releases](https://herdr.dev/latest.json)
+To load a new Herdr binary, **save your work and finish running jobs first**. Stopping a session ends its processes. Detach and run these commands from a separate SSH shell for the default session.
+
+```bash
+herdr session stop default
+herdr
+```

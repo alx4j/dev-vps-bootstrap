@@ -64,11 +64,6 @@ done
 sudo setfacl -R -m u:ansibletest:rX roles tests .venv .ansible
 sudo setfacl -m u:ansibletest:r ansible.cfg
 
-if [[ -n "${TOOL_INSTALLER_CACHE:-}" && -d "$TOOL_INSTALLER_CACHE" ]]; then
-  sudo install -d -o ansibletest -g ansibletest -m 0700 /home/ansibletest/.cache/ansible-installers
-  sudo cp -a "$TOOL_INSTALLER_CACHE/." /home/ansibletest/.cache/ansible-installers/
-  sudo chown -R ansibletest:ansibletest /home/ansibletest/.cache
-fi
 run_tool_test() {
   sudo -u ansibletest env "PATH=$PATH" HOME=/home/ansibletest PROJECTS_DIR=work-projects \
     ANSIBLE_LOCAL_TEMP=/home/ansibletest/.cache/ansible-local python3 "$@"
@@ -156,9 +151,4 @@ unset DOPPLER_TOKEN
 
 run_tool_test tests/agent-toolkit.py
 
-if [[ -n "${TOOL_INSTALLER_CACHE:-}" ]]; then
-  mkdir -p "$TOOL_INSTALLER_CACHE"
-  sudo cp -a /home/ansibletest/.cache/ansible-installers/. "$TOOL_INSTALLER_CACHE/"
-  sudo chown -R "$(id -u):$(id -g)" "$TOOL_INSTALLER_CACHE"
-fi
 echo 'Full VM bootstrap, tools, SSH, firewall, timers, and unchanged service state passed'

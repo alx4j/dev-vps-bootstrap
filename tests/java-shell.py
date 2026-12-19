@@ -14,9 +14,10 @@ def main():
     account = pwd.getpwuid(os.getuid())
     assert account.pw_name == "ansibletest", "Run this test as the disposable container account"
     home = Path(account.pw_dir)
+    expected_versions = json.loads((home / ".expected-tool-versions.json").read_text())
     defaults = yaml.safe_load((Path(__file__).resolve().parents[1] / "roles/dev_host/defaults/main.yml").read_text())
     alias = defaults["dev_host_jenv_java_alias"]
-    java_home = home / ".sdkman/candidates/java" / defaults["dev_host_java_version"]
+    java_home = home / ".sdkman/candidates/java" / expected_versions["java"]
     jenv = home / ".jenv"
     environment_file = home / ".config/dev-environment/environment.sh"
     fixture = home / ".java-shell-test"
@@ -74,7 +75,7 @@ python3 -c 'import json, os; print(json.dumps(os.environ["PATH"].split(":")))'
 '''
     for options in (("--login", "-i"), ("-i",), ("--noprofile", "--norc")):
         output = shell((selected if "-i" in options else "") + check, *options)
-        assert "Gradle " + defaults["dev_host_gradle_version"] in output, output
+        assert "Gradle " + expected_versions["gradle"] in output, output
         path = json.loads(output.splitlines()[-1])
         assert path.count(str(jenv / "shims")) == 1, path
         assert path.count(str(jenv / "bin")) == 1, path

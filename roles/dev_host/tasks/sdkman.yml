@@ -4,12 +4,12 @@
     path: "{{ dev_host_home }}/.sdkman/bin/sdkman-init.sh"
   register: dev_host_sdkman_init
 
-- name: Download the reviewed noninteractive SDKMAN installer
+- name: Download the current noninteractive SDKMAN installer
   when: not dev_host_sdkman_init.stat.exists
   ansible.builtin.get_url:
     url: https://get.sdkman.io?ci=true&rcupdate=false
     dest: "{{ dev_host_home }}/.cache/ansible-installers/sdkman.sh"
-    checksum: "{{ dev_host_sdkman_installer_checksum }}"
+    force: true
     mode: "0600"
 
 - name: Install SDKMAN without editing shell startup files
@@ -20,7 +20,7 @@
       - "{{ dev_host_home }}/.cache/ansible-installers/sdkman.sh"
     creates: "{{ dev_host_home }}/.sdkman/bin/sdkman-init.sh"
 
-- name: Configure noninteractive SDKMAN with TLS and checksum validation
+- name: Configure noninteractive SDKMAN on the stable channel
   ansible.builtin.lineinfile:
     path: "{{ dev_host_home }}/.sdkman/etc/config"
     regexp: "^{{ dev_host_sdkman_setting.key }}="
@@ -30,12 +30,29 @@
     - {key: sdkman_auto_answer, value: "true"}
     # jenv owns Java selection when entering project directories.
     - {key: sdkman_auto_env, value: "false"}
-    - {key: sdkman_selfupdate_feature, value: "false"}
+    - {key: sdkman_beta_channel, value: "false"}
+    - {key: sdkman_selfupdate_feature, value: "true"}
     - {key: sdkman_checksum_enable, value: "true"}
     - {key: sdkman_insecure_ssl, value: "false"}
     - {key: sdkman_healthcheck_enable, value: "false"}
   loop_control:
     loop_var: dev_host_sdkman_setting
+
+- name: Update an existing SDKMAN installation
+  when: dev_host_sdkman_init.stat.exists
+  ansible.builtin.shell:
+    cmd: |
+      set -eo pipefail
+      source "$SDKMAN_DIR/bin/sdkman-init.sh"
+      before=$(sdk version)
+      sdk selfupdate
+      after=$(sdk version)
+      if [[ "$before" != "$after" ]]; then
+        echo "SDKMAN updated"
+      fi
+    executable: /bin/bash
+  register: dev_host_sdkman_update
+  changed_when: "'SDKMAN updated' in dev_host_sdkman_update.stdout_lines"
 
 - name: Verify SDKMAN initializes successfully
   ansible.builtin.shell:

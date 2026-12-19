@@ -1,10 +1,10 @@
 # Run the playbooks locally
 
-Use a local controller when you want to choose the target yourself, enter SSH and sudo passwords interactively, or test a change before opening a PR. For the GitHub-hosted path, use the [first-server walkthrough](github-deployment.md).
+Run Ansible from your own machine to enter passwords interactively or test a change. For a hosted deployment, follow the [GitHub Actions walkthrough](github-deployment.md).
 
 ## Prepare the controller
 
-1. Use Python 3.13, Bash, and an SSH client. Install your OS's Python venv support if needed. From the repository root, install the pinned dependencies and create a private inventory from the example.
+1. Install Python 3.13 with `venv` support, Bash and an SSH client. From the repository root, install the same Ansible dependencies as CI and copy the inventory template.
 
    ```bash
    scripts/setup
@@ -12,64 +12,58 @@ Use a local controller when you want to choose the target yourself, enter SSH an
    cp -i inventories/example/hosts.yml inventories/local/hosts.yml
    ```
 
-2. Edit `inventories/local/hosts.yml`. Replace the example addresses, remove unused servers, and add the **public** keys you want to authorize. Verify the host's SSH key through the provider console or another trusted channel before connecting. [Inventory example](configuration.md#inventory-and-shared-defaults)
-3. Choose how the new account will use sudo and prepare its password hash if needed. If this is your own VPS, configure or disable the GitHub-backed roles before applying. [Sudo options](configuration.md#sudo-authentication) · [Integration choices](github-deployment.md#choose-what-to-install)
-
-`scripts/setup` creates `.venv`, installs the Python requirements, and installs the pinned Ansible collections. CI and the GitHub deployment runner use the same setup.
+2. Edit [your local inventory](configuration.md#local-ansible). Replace the example addresses, remove unused servers and add your **public** keys. Choose [how sudo will work](configuration.md#sudo-authentication) and configure or disable the [GitHub integrations](github-deployment.md#choose-what-to-install).
+3. Verify the SSH host key through the provider console or another trusted channel. Keep the console available while changing access.
 
 ## Bootstrap and apply
 
-The examples select the inventory alias `dev01`. Substitute yours throughout. Keep the provider console available when changing access.
+Replace `dev01` with your inventory alias. Check the target before connecting.
 
-1. **Create the development account** if it lacks working SSH and sudo access. This play connects as `dev_host_bootstrap_user` (default `root`) and installs the approved public keys. Add `--ask-pass` for an initial SSH password and `--ask-become-pass` if the initial non-root administrator needs a sudo password. The account-creation play leaves SSH policy in place.
+```bash
+.venv/bin/ansible-inventory -i inventories/local/hosts.yml --graph
+```
 
-   ```bash
-   .venv/bin/ansible-playbook -i inventories/local/hosts.yml bootstrap.yml --limit dev01
-   ```
+### Create the development account
 
-2. **Review the target and predicted changes.** Some read-only checks execute during check mode. A simulated installation may leave later checks without a file or command they need. Investigate any failure before applying.
+Skip this step if the development user's SSH key and sudo already work. The initial administrator defaults to `root`. For another login, set `dev_host_bootstrap_user` in inventory.
 
-   ```bash
-   .venv/bin/ansible-inventory -i inventories/local/hosts.yml --graph
-   .venv/bin/ansible-playbook -i inventories/local/hosts.yml site.yml --limit dev01 --check --ask-become-pass
-   ```
+```bash
+.venv/bin/ansible-playbook -i inventories/local/hosts.yml bootstrap.yml --limit dev01
+```
 
-3. **Configure the host.** With the default key-only policy, this play requires a working development-user SSH key and verifies sudo before applying host settings. Use an SSH agent or pass `--private-key` to select your key. Omit `--ask-become-pass` if the account already has passwordless sudo.
+Add `--ask-pass` for an initial SSH password and `--ask-become-pass` if the initial administrator needs a sudo password. This play installs your approved public keys and leaves the SSH policy unchanged.
 
-   ```bash
-   .venv/bin/ansible-playbook -i inventories/local/hosts.yml site.yml --limit dev01 --ask-become-pass
-   ```
+### Configure or update the server
 
-4. **Start a fresh SSH session** using the development account and complete [account onboarding](first-login.md).
+Use an SSH agent or add `--private-key` with the path to your key. For passwordless sudo, omit `--ask-become-pass`.
 
-## GitHub Actions entry points
+First preview the changes. Check mode runs some read-only checks. On a new server, a check may need a file or command that a simulated installation skipped. Investigate failures before continuing.
 
-[Deploy VPS](../.github/workflows/deploy.yml) uses one form. Supplying a host fingerprint starts three jobs in sequence.
+```bash
+.venv/bin/ansible-playbook -i inventories/local/hosts.yml site.yml --limit dev01 --check --ask-become-pass
+```
 
-1. **Resolve** (`development`) runs `scripts/github-deploy.py --resolve` to select the endpoint and verify its Ed25519 fingerprint.
-2. **Settings** (`bootstrap`) runs `scripts/vps_settings.py prepare` with `GH_BOOTSTRAP_TOKEN`. It saves the verified host in `development`. If it generates a deployment key, it saves the private key as `development` → `ANSIBLE_SSH_PRIVATE_KEY` and deletes the temporary files before the job ends.
-3. **Deploy** (`development`) reads the saved key. GitHub loads environment secrets at job start, so a newly generated key is available in the same workflow run without passing it through job outputs or artifacts.
+Then apply. The play checks development-user access and sudo before configuring the host.
 
-Address-only and automatic inventory updates need just **Deploy**. They use existing access and skip the `bootstrap` environment.
+```bash
+.venv/bin/ansible-playbook -i inventories/local/hosts.yml site.yml --limit dev01 --ask-become-pass
+```
 
-`--access` checks the development key and sudo. With a verified fingerprint, an explicit rejection of the development key permits initial login. A password bootstrap records the real login and UID. A fresh key login must pass both identity and sudo checks before locking the initial password. `--site` then runs regular configuration through the development key. Use [local bootstrap](#bootstrap-and-apply) if you need to keep a password out of the workflow event.
-
-`--update-inventory` checks each registered server independently with existing access. `--upload-public-key` uses the same fingerprint-based personal key tasks as initial setup. Both workflows share the `ansible-deployment` concurrency group.
+Open a new SSH session as the development user. For a new host, complete [first login](first-login.md). Later runs follow the [tool update settings](updates.md).
 
 ## Verification
 
-Run `scripts/check` from the repository root after `scripts/setup`. Choose integration tests according to what changed.
+Run `scripts/setup` once from the repository root. Start with `scripts/check`, then choose the integration test for your change.
 
-| Command | What it exercises |
+| Command | What it checks |
 | --- | --- |
-| `scripts/check` | Unit tests, Ansible lint, syntax, inventory, selected hosts and tasks, and Git whitespace. Runs on the controller. |
-| `scripts/test-container` | Account creation, password and key transitions, sudo, host-key rejection, preservation of unrelated keys and groups, and repeated SSH setup in a disposable Debian 13 container. Includes repository synchronization over real SSH with fixture GitHub responses. |
-| `scripts/test-tools-container` | Real tool installs, Go and Cargo builds, Java project selection, Bash PATH, project folders, Herdr discovery, and an unchanged second run. |
-| `scripts/test-vm` | Full host setup on a disposable GitHub-hosted Ubuntu 24.04 VM, including systemd, SSH, UFW, APT timers, toolchains, and rerun behavior. This script is restricted to hosted CI. |
+| `scripts/check` | Unit tests, Ansible lint, syntax, inventory, selected hosts and tasks, and Git whitespace. |
+| `scripts/test-container` | Account creation, SSH key and password changes, sudo, host key rejection and repository sync in a disposable Debian 13 container. |
+| `scripts/test-tools-container` | Real installations, Go and Cargo builds, Java selection, Bash PATH, project folders, Herdr, Serena and an unchanged second run. |
 
-The container scripts default to Podman. Set `CONTAINER_ENGINE=docker` for Docker. They download upstream dependencies and remove their test containers afterward. The image remains cached. CI supplies a built image using `CONTAINER_TEST_IMAGE`. Leave that unset for a normal local build.
+The container scripts use Podman and download dependencies. For Docker, prefix a command with `CONTAINER_ENGINE=docker`. Test containers are removed afterward. Their images remain available locally.
 
-To check workflow syntax locally with the same actionlint image as CI, run the following from the repository root. Docker accepts the same arguments.
+To lint workflows using the CI image, run this command with Podman or Docker.
 
 ```bash
 podman run --rm -v "$PWD:/repo:ro" --workdir /repo docker.io/rhysd/actionlint:1.7.12
@@ -77,18 +71,31 @@ podman run --rm -v "$PWD:/repo:ro" --workdir /repo docker.io/rhysd/actionlint:1.
 
 ### What a passing CI run covers
 
-The [validation workflow](../.github/workflows/validate.yml) runs three jobs in parallel on PRs and pushes to `main`. The final `validate` job requires all three to pass.
+[Validate playbooks](../.github/workflows/validate.yml) runs on pull requests and pushes to `main`. The final `validate` job requires all three checks to pass.
 
-- **Controller checks** cover access failures, credential cleanup, inventory selection, workflow inputs, and failure reporting. Settings tests mock GitHub and run OpenSSH against local keys. They exercise ambiguous API responses, partial writes, host replacement and reuse of the deployment key. Unit tests use temporary repositories and synthetic API responses for discovery, checkout retention after topic changes, and recovery of older archives.
-- **SSH container** tests the bootstrap-to-development-account transition over loopback SSH. Incorrect passwords or host keys fail. An automatic inventory run skips an inaccessible server and still updates an accessible one.
-- **Full host and tools** bootstraps the VM, checks the working host, then applies again and requires zero changes. It checks service restart times, compiles example programs, verifies Herdr through noninteractive SSH, and exercises plugins with local fixtures. The Doppler tests cover encrypted storage, caller permissions, rotation, and restart using a synthetic token.
+- **Controller checks** run the unit tests and linters, including tests for inventory selection, credentials and GitHub settings.
+- **SSH container** tests real SSH transitions and verifies that an inaccessible host does not block another host's update.
+- **Full host and toolchain tests** run `scripts/test-vm` on a disposable Ubuntu 24.04 GitHub runner. The job installs tools, checks SSH, UFW, APT, systemd and plugins, then applies again. The second run must report zero changes and leave services running.
 
-CI uses AMD64. Provider networking, phone pairing, live private GitHub or Doppler access, and paid model calls require their respective real environments. A validated push to the current `main` can start a deployment. A PR validates against disposable infrastructure. [Deployment behavior](github-deployment.md#3-apply-later-changes)
+The VM script changes system services and is restricted to hosted CI. CI uses AMD64 and test credentials. Provider networking, phone pairing, private account access and paid model calls need separate checks. [When deployment starts](github-deployment.md#update-all-registered-servers)
+
+## GitHub Actions entry points
+
+To trace a [Deploy VPS run](github-deployment.md#what-runs-on-the-controller), match the job to its controller command.
+
+| Job | Command and purpose |
+| --- | --- |
+| Resolve | `scripts/github-deploy.py --resolve` selects the endpoint and checks the Ed25519 fingerprint. |
+| Settings | `scripts/vps_settings.py prepare` saves the verified host and creates a deployment key if needed. |
+| Deploy | `scripts/github-deploy.py --access` verifies login and sudo. `--site` configures one host. `--update-inventory` checks and updates registered hosts independently. |
+| Upload public SSH key | `scripts/github-deploy.py --upload-public-key` adds a personal public key to an existing account. |
+
+Only a manual deployment with a fingerprint runs Resolve and Settings. Deploy reads saved credentials when the job starts. Initial password login records the account name and UID so a retry can finish locking the right account after verifying replacement access.
 
 ## Navigate a project with Serena
 
-Bootstrap installs Serena for the development user and registers it with Codex. Start Codex in a project checkout and use `/mcp` to check the connection. The server selects the project from the session's working directory. If you start elsewhere, ask Codex to activate the checkout by its full path.
+Start `codex` inside a checkout. Enter `/mcp` to check Serena's connection, then ask “Where is this method implemented, and what calls it?” If you started elsewhere, ask Codex to activate the checkout by its full path.
 
-Try “Where is this method implemented, and what calls it?” in a project with a working language server. For a literal such as a log message, ask which files contain it. The shared toolkit guidance uses Serena for symbols and `rg` for text.
-
-For Go, the launcher exposes the pinned Go toolchain and `gopls`. For Rust, bootstrap adds `rust-analyzer` and the standard-library source to the pinned toolchain. A project selecting its own Rust toolchain needs those components for that version. For Java, Serena manages Eclipse JDT LS and its own launch runtime on first use. Bootstrap registers the development JDK for project analysis and Gradle import, enables project Gradle wrappers, and preserves other registered JDKs and Serena settings.
+- **Go** uses the managed Go toolchain and `gopls`.
+- **Rust** includes `rust-analyzer` and `rust-src`. If a project selects its own toolchain, install those components for that version too.
+- **Java** uses the development JDK for project analysis and Gradle import. Serena manages Eclipse JDT LS and its launch runtime on first use. Bootstrap enables project Gradle wrappers and keeps other registered JDKs and Serena settings.
