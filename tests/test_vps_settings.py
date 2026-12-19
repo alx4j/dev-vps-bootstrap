@@ -42,10 +42,32 @@ class HostKeyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "mismatch"):
                     settings.verify_host(address, port, expected.swapcase().replace("sha256", "SHA256"))
 
+    def test_full_console_line_still_requires_an_exact_match(self):
+        expected = settings.fingerprint(key(0))
+        line = subprocess.run(["ssh-keygen", "-lf", "-", "-E", "sha256"], input=key(0) + " root@vps\n",
+                              text=True, capture_output=True, check=True).stdout.rstrip("\n")
+        for value in (line, f"256 {expected} no comment (ED25519)", f"256 {expected} (ED25519)"):
+            self.assertEqual(settings.parse_fingerprint(value), expected)
+        real_run = subprocess.run
+
+        def scan(args, **kwargs):
+            if args[0] == "ssh-keyscan":
+                return subprocess.CompletedProcess(args, 0, "example.com " + key(0) + "\n")
+            return real_run(args, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=scan):
+            self.assertEqual(settings.verify_host("example.com", 22, line), "example.com " + key(0))
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                settings.verify_host("example.com", 22, line.replace(expected, settings.fingerprint(key(1))))
+
     def test_invalid_fingerprint_does_not_scan(self):
+        token = settings.fingerprint(key(0))
+        line = f"256 {token} root@vps (ED25519)"
         with patch.object(subprocess, "run") as run:
-            for bad in (None, "", "MD5:abc", "SHA256:short", "SHA256:" + "A" * 43 + "\n"):
-                with self.assertRaises(ValueError):
+            for bad in (None, "", "MD5:abc", "SHA256:short", "SHA256:" + "A" * 43 + "\n",
+                        line + "\n", line + " " + line, line.replace("ED25519", "ECDSA"),
+                        f"256 {token} {token} (ED25519)", f"256 {token} root\n@vps (ED25519)"):
+                with self.subTest(value=bad), self.assertRaises(ValueError):
                     settings.verify_host("example.com", 22, bad)
             run.assert_not_called()
 

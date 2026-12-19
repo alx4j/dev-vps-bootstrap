@@ -30,9 +30,19 @@ def fingerprint(key):
     return result.stdout.split()[1]
 
 
+def parse_fingerprint(value):
+    """Accept the SHA256 field or a single Ed25519 line copied from ssh-keygen."""
+    if isinstance(value, str) and value.isprintable():
+        line = re.fullmatch(r"256 (\S+)(?: ([^()]*))? \(ED25519\)", value)
+        if line and not re.search(r"SHA256:|MD5:", line[2] or "", re.I):
+            value = line[1]
+        if re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", value):
+            return value
+    raise ValueError("Copy the SHA256 fingerprint or the full Ed25519 ssh-keygen line from the provider console.")
+
+
 def verify_host(address, port, expected):
-    if not isinstance(expected, str) or not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", expected):
-        raise ValueError("Copy the SHA256 Ed25519 host fingerprint from the provider console.")
+    expected = parse_fingerprint(expected)
     scan = subprocess.run(["ssh-keyscan", "-T", "8", "-p", str(port), "-t", "ed25519", address],
                           text=True, capture_output=True, timeout=20)
     rows = [line.split() for line in scan.stdout.splitlines() if line and not line.startswith("#")]

@@ -31,7 +31,7 @@ on:
         default: dev
         required: true
       host_fingerprint:
-        description: Verified SHA256 Ed25519 fingerprint for first setup or host key replacement
+        description: New or reinstalled VPS — Ed25519 SHA256 fingerprint or full ssh-keygen line from KVM
         type: string
         required: false
       user_public_key:

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from vps_settings import fingerprint, output, verify_host
+from vps_settings import fingerprint, output, parse_fingerprint, verify_host
 
 
 INVENTORY = Path(__file__).resolve().parents[1] / "inventories/development/hosts.yml"
@@ -269,7 +269,13 @@ def resolve_endpoint(inputs, variables, environment):
     known = environment.get("DEPLOY_KNOWN_HOSTS", "")
     if expected:
         output("digest", hashlib.sha256(known.encode()).hexdigest())
-        output("verified", verify_host(address, port, expected))
+        try:
+            verified = verify_host(address, port, expected)
+        except ValueError as error:
+            # Host verification errors contain only fixed, actionable messages.
+            output("error", str(error))
+            raise
+        output("verified", verified)
     elif not key or not known:
         raise ValueError("First setup requires the Ed25519 host fingerprint from the provider console.")
     else:
@@ -291,6 +297,26 @@ def bootstrap_credentials(env, password, admin, user):
     return bootstrap
 
 
+def initial_login_error(result, password_supplied):
+    # The bootstrap trace can contain credentials. Emit only fixed guidance.
+    diagnostic = (result.stdout + result.stderr).lower()
+    if "host key verification failed" in diagnostic or "host identification has changed" in diagnostic:
+        return "SSH host key changed. Verify the current Ed25519 fingerprint in the provider console."
+    if "password has expired" in diagnostic or "password change" in diagnostic:
+        return "Complete the required password change in KVM and use the new temporary password."
+    if result.returncode == 4:
+        if "permission denied" in diagnostic:
+            if not password_supplied:
+                return "The administrator rejected the deployment key. Enter the current bootstrap_password and fingerprint."
+            if "permission denied (publickey)." in diagnostic:
+                return "SSH offers only public key login. Check the initial administrator's SSH policy in KVM."
+            return "SSH rejected the initial login. Check bootstrap_user and the current password in KVM."
+        return "Check the SSH address, port, firewall and service in the provider console."
+    if "sudo" in diagnostic or "privilege escalation" in diagnostic:
+        return "Check the initial administrator's sudo privileges and password in KVM."
+    return "Check the initial administrator's privileges and the development account setup in KVM."
+
+
 def initialize_access(env, initial_password, inputs):
     # An unreachable result alone also covers DNS, transport and host verification failures.
     probe = {**env, "DEPLOY_FINISH_HANDOFF": "true"}
@@ -307,9 +333,9 @@ def initialize_access(env, initial_password, inputs):
         credentials = bootstrap_credentials(env, initial_password, inputs["bootstrap_user"], inputs["sudo_user"])
         bootstrap = run_playbook(credentials, "bootstrap", capture_output=True)
         if bootstrap.returncode:
-            output("error", "Check the initial administrator, temporary password and sudo rights.")
-            print("Initial login or account setup failed. Check the temporary password, admin sudo and SSH policy.",
-                  file=sys.stderr)
+            message = initial_login_error(bootstrap, bool(initial_password))
+            output("error", message)
+            print("Initial login or account setup failed.", message, file=sys.stderr)
             return bootstrap.returncode
         personal_added = "Personal key added" in bootstrap.stdout
         used = bool(initial_password)
@@ -322,7 +348,8 @@ def initialize_access(env, initial_password, inputs):
     if access.returncode:
         diagnostic = access.stdout + access.stderr
         if "Host key verification failed" in diagnostic or "HOST IDENTIFICATION HAS CHANGED" in diagnostic:
-            output("error", "Host key rejected. Verify the current fingerprint in the provider console.")
+            output("host_rejected", "true")
+            output("error", "Host key rejected. Check DNS and the current Ed25519 fingerprint in KVM before retrying.")
         elif denied and not inputs.get("host_fingerprint"):
             output("error", "For first setup supply the verified console fingerprint and initial credentials.")
         elif access.returncode == 4:
@@ -456,7 +483,7 @@ def manual_environment(environment, variables, expected):
         host = address if port == 22 else f"[{address}]:{port}"
         verified = env.get("VERIFIED_HOST", "")
         if (not verified.startswith(host + " ssh-ed25519 ") or len(verified.splitlines()) != 1
-                or fingerprint(verified.split(" ", 1)[1]) != expected):
+                or fingerprint(verified.split(" ", 1)[1]) != parse_fingerprint(expected)):
             raise ValueError("Endpoint or host key changed. Recheck the console fingerprint and restart Deploy VPS.")
         env["DEPLOY_KNOWN_HOSTS"] = verified
         if env.get("GENERATED_KEY") == "true":

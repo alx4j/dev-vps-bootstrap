@@ -240,7 +240,7 @@ def main():
             }}}}}))
             fingerprint = subprocess.check_output(
                 ["ssh-keygen", "-lf", "/etc/ssh/ssh_host_ed25519_key.pub", "-E", "sha256"],
-                text=True).split()[1]
+                text=True).strip()
             event = {"inputs": {"server_address": "testserver", "bootstrap_user": "secondadmin",
                                 "bootstrap_password": second_password, "sudo_user": sudo_user,
                                 "user_public_key": wrong_host_key}}
@@ -258,7 +258,7 @@ def main():
                 ["ssh-keygen", "-lf", "/tmp/unrelated-key.pub", "-E", "sha256"], text=True).split()[1]
             event_file.write_text(json.dumps(event))
             deploy(False, github=True, stage="resolve")
-            event["inputs"]["host_fingerprint"] = fingerprint
+            event["inputs"]["host_fingerprint"] = fingerprint.split()[1]
             event_file.write_text(json.dumps(event))
             deploy(github=True, stage="resolve")
             verified = dict(line.split("=", 1) for line in job_output.read_text().splitlines())["verified"]
@@ -298,10 +298,14 @@ def main():
                 pass
             else:
                 raise AssertionError("An automatic inventory run created the missing account")
+            event["inputs"]["bootstrap_password"] = ""
+            event_file.write_text(json.dumps(event))
+            output = deploy(False, github=True, stage="access", VERIFIED_HOST=verified)
+            assert "administrator rejected the deployment key" in output and "bootstrap_password" in output, output
             event["inputs"]["bootstrap_password"] = "wrong initial password"
             event_file.write_text(json.dumps(event))
             output = deploy(False, github=True, stage="access", VERIFIED_HOST=verified)
-            assert "Initial login" in output, output
+            assert "Initial login" in output and "bootstrap_user" in output, output
             event["inputs"]["bootstrap_password"] = second_password
             event_file.write_text(json.dumps(event))
             output = deploy(github=True, stage="access", VERIFIED_HOST=verified)

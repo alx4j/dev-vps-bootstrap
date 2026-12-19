@@ -59,7 +59,7 @@ Wait for the active deployment to finish before changing shared settings. The wo
 
 1. Order a Debian 13 VPS with initial password access. Confirm that SSH is reachable from GitHub-hosted runners. Keep provider rescue access available. Use the username and password link in the delivery email. The Debian username is usually `debian`.
 2. In OVHcloud Control Panel, select **Bare Metal Cloud → Virtual private servers → your VPS**. In the overview or **General information** tab, open **…** beside the VPS name and select **KVM**. Log in to the installed system. Complete any mandatory first-login password change here. OVHcloud may close the session. Reconnect in KVM with the new password. [OVHcloud first connection](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/starting_with_a_vps/guide.en-gb.md) · [KVM guide](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/using_kvm_for_vps/guide.en-gb.md)
-3. In this trusted console run the following command and copy the entire `SHA256:…` field, including the prefix.
+3. In this trusted console run the following command and copy the `SHA256:…` field including its prefix. On mobile you can also paste the whole single line ending in `(ED25519)`.
 
    ```bash
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
@@ -148,6 +148,7 @@ Start a **new** Deploy VPS run so you can supply the right inputs for the curren
 | --- | --- |
 | Fingerprint or network check | Confirm the address, DNS, port, firewall and installed system's Ed25519 key in KVM. Never accept a key from the failed scan. |
 | GitHub settings | Check token expiration, organization approval, permissions and the `development` environment. Start a fresh run with the verified fingerprint. Already saved keys are reused. |
+| Initial administrator rejected the deployment key | A newly generated key is not installed on a fresh VPS. Supply the current `bootstrap_password` for `bootstrap_user` and the verified fingerprint. The development account's `SUDO_PASSWORD` cannot log in as `debian`. |
 | Initial login or account creation | Verify the current initial password, SSH password access and sudo privileges. Use the same development account. Existing passwords are preserved even when key installation was interrupted. |
 | Development SSH works but sudo fails | Check the current sudo method and, if needed, `SUDO_PASSWORD`. Repair sudo through a trusted administrator or rescue console. A sudo failure never triggers initial login. |
 | Login works but locking was interrupted | Retry with just the address and any username or port overrides. A private marker identifies the actual initial login, UID and replacement user. A verified key login can finish the lock without reusing the password. If the UID changed, inspect the account and marker first. |

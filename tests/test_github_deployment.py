@@ -598,6 +598,27 @@ class SetupSequenceTests(unittest.TestCase):
         self.assertEqual(status, 4)
         self.assertEqual([call.args[1] for call in calls], ["access", "bootstrap"])
 
+    def test_initial_login_errors_are_actionable_and_do_not_echo_the_trace(self):
+        for code, detail, supplied, hint in (
+            (4, "Permission denied (publickey,password).", False, "bootstrap_password"),
+            (4, "Permission denied (publickey,password).", True, "bootstrap_user"),
+            (4, "Permission denied (publickey).", True, "only public key"),
+            (4, "Password change required", True, "password change"),
+            (4, "Host key verification failed", True, "Ed25519"),
+            (4, "Connection refused", True, "firewall"),
+            (2, "Incorrect sudo password", True, "sudo privileges"),
+        ):
+            with self.subTest(detail=detail, supplied=supplied):
+                denied = subprocess.CompletedProcess([], 4, "Permission denied (publickey,password).", "")
+                failure = subprocess.CompletedProcess([], code, "sensitive-trace", detail)
+                with patch.object(DEPLOY, "run_playbook", side_effect=[denied, failure]), patch.object(DEPLOY, "output") as output:
+                    self.assertEqual(DEPLOY.initialize_access(self.env, "temporary" if supplied else "", {
+                        "bootstrap_user": "debian", "sudo_user": "dev", "host_fingerprint": "verified",
+                    }), code)
+                self.assertIn(hint, output.call_args.args[1])
+                self.assertIn(hint, self.errors.getvalue())
+                self.assertNotIn("sensitive-trace", self.errors.getvalue() + self.output.getvalue() + str(output.call_args))
+
     def test_configuration_failure_is_propagated(self):
         status, calls = self.configure([4, 0, 2])
         self.assertEqual(status, 2)
@@ -659,6 +680,19 @@ class CredentialPreparationTests(unittest.TestCase):
 
 
 class WorkflowMaskingTests(unittest.TestCase):
+    def test_host_key_failures_reach_the_summary(self):
+        for target, access, reason in (
+            ({"error": "Host fingerprint mismatch."}, {}, "Host fingerprint mismatch."),
+            ({"saved": "true"}, {"host_rejected": "true", "error": "Host key rejected."}, "Host key rejected."),
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                summary = Path(directory) / "summary"
+                subprocess.run([sys.executable, str(ROOT / "scripts/deploy-summary.py")], check=True,
+                               env={"TARGET": json.dumps(target), "ACCESS": json.dumps(access), "SETTINGS": "{}",
+                                    "PERSONAL": "false", "PASSWORD_PROVIDED": "false", "GITHUB_STEP_SUMMARY": str(summary)})
+                self.assertIn("Host fingerprint | Failed", summary.read_text())
+                self.assertIn(reason, summary.read_text())
+
     def test_summary_separates_successful_access_from_installation_failure(self):
         results = {"TARGET": json.dumps({"address": "demo.example", "user": "dev", "port": "22",
                                          "verified": "never-display-host-line"}),
