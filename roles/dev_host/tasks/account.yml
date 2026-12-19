@@ -46,6 +46,25 @@
   no_log: true
   diff: false
 
+# Establish sudo before installing the key so a retry never finds a half-ready login.
+- name: Configure explicitly requested passwordless sudo
+  when: dev_host_passwordless_sudo
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-{{ dev_host_user }}-ansible"
+    content: "{{ dev_host_user }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+
+- name: Remove this project's passwordless sudo rule when not requested
+  when:
+    - not dev_host_passwordless_sudo
+    - not (dev_host_keep_sudo_rule | default(false) | bool)
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/90-{{ dev_host_user }}-ansible"
+    state: absent
+
 - name: Prepare the development account's private SSH directory
   become: true
   become_user: "{{ dev_host_user }}"
@@ -69,22 +88,6 @@
   become_user: "{{ dev_host_user }}"
   ansible.builtin.import_tasks: personal_key.yml
   when: user_key_fingerprint is defined
-
-- name: Configure explicitly requested passwordless sudo
-  when: dev_host_passwordless_sudo
-  ansible.builtin.copy:
-    dest: "/etc/sudoers.d/90-{{ dev_host_user }}-ansible"
-    content: "{{ dev_host_user }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
-    owner: root
-    group: root
-    mode: "0440"
-    validate: /usr/sbin/visudo -cf %s
-
-- name: Remove this project's passwordless sudo rule when not requested
-  when: not dev_host_passwordless_sudo
-  ansible.builtin.file:
-    path: "/etc/sudoers.d/90-{{ dev_host_user }}-ansible"
-    state: absent
 
 - name: Report a newly created development account
   ansible.builtin.debug:
