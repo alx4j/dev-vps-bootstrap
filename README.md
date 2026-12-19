@@ -21,6 +21,7 @@ Set up a Debian or Ubuntu VPS with **GitHub Actions → Deploy VPS**. Start a bu
 ## What you get
 
 - **Development tools** include Zulu Java 25 LTS and Gradle through SDKMAN, jenv, Go, Rust, Cargo, Bun, Podman and Podman Compose. Deployments look for the latest stable tool releases by default. [How updates work](docs/updates.md)
+- **GitHub CLI** (`gh`) is installed alongside Git through APT. Bootstrap leaves `gh` authentication to you and requests no additional token permissions.
 - **Persistent terminals** use [Herdr and Moshi](docs/herdr.md) over SSH or Mosh. [Project sync](docs/work-repositories.md) clones tagged repositories and opens workspaces without disturbing local edits.
 - **Codex CLI** comes with [Serena](docs/development.md#navigate-a-project-with-serena) for code navigation, [TokenEconomizer](docs/tokeneconomizer.md) and an optional [shared toolkit](docs/agent-toolkit.md).
 - **Host setup** includes a sudo account, key-based SSH and daily unattended updates. [Configure reboots and the firewall](docs/configuration.md#common-host-overrides) or [connect Doppler](docs/doppler.md) for application secrets.

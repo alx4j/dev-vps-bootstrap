@@ -27,6 +27,7 @@ dev_host_base_packages:
   - ufw
   - tmux
   - git
+  - gh
   - build-essential
   - python3-venv
   - python3-packaging
