@@ -163,8 +163,7 @@ def main():
                                third_password, sudo_password, private_key]
                 report = job_output.read_text() if github and job_output.exists() else ""
                 assert all(value not in output + report for value in credentials), "Credential appeared in output"
-                retained = [runtime / "vps-deploy-key"] if overrides.get("GENERATED_KEY") == "true" else []
-                assert list(runtime.iterdir()) == retained, "Temporary credentials were not removed"
+                assert not list(runtime.iterdir()), "Temporary credentials were not removed"
                 if expect_success:
                     assert result.returncode == 0, output
                 else:
@@ -381,8 +380,8 @@ def main():
             )
             assert login.stdout.strip() == sudo_user
 
-            # The current job cannot read a newly saved secret. Use its private
-            # runner file on an unlisted server, then try an address-only run.
+            # The next development job receives the saved key and host entry
+            # through GitHub. Simulate a missing secret before a successful retry.
             registered_inventory.write_text(yaml.safe_dump({"all": {"children": {"development": {"hosts": {}}}}}))
             event["inputs"] = {"server_address": "127.0.0.1", "sudo_user": "dev", "ssh_port": str(port),
                                "bootstrap_user": "thirdadmin", "bootstrap_password": third_password,
@@ -392,12 +391,12 @@ def main():
             job_output.write_text("")
             deploy(github=True, stage="resolve", DEPLOY_SSH_PORT="1", **fresh)
             assert f"verified={verified}" in job_output.read_text()
-            generated = runtime / "vps-deploy-key"
-            generated.mkdir(mode=0o700)
-            shutil.copy2("/tmp/ansible-test-key", generated / "id")
+            fresh["DEPLOY_KNOWN_HOSTS"] = verified + "\n"
+            output = deploy(False, github=True, stage="access", VERIFIED_HOST=verified, **fresh)
+            assert "Missing ANSIBLE_SSH_PRIVATE_KEY" in output and password_status("thirdadmin") == "P"
+            fresh["DEPLOY_SSH_PRIVATE_KEY"] = private_key
             for stage in ("access", "site"):
-                deploy(github=True, stage=stage, VERIFIED_HOST=verified, GENERATED_KEY="true", **fresh)
-            shutil.rmtree(generated)
+                deploy(github=True, stage=stage, VERIFIED_HOST=verified, **fresh)
             assert password_status("thirdadmin") == "L"
             assert password_status("dev") == "L"
             assert "account=Created" in job_output.read_text()

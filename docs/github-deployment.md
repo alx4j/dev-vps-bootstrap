@@ -1,6 +1,6 @@
 # Set up a VPS with GitHub Actions
 
-Use **Actions → Deploy VPS** for first setup and later updates. GitHub runs Ansible, Python, OpenSSH and GitHub CLI in one job. You can use a mobile browser for GitHub and the provider console.
+Use the same **Actions → Deploy VPS** form for first setup and later updates. You can use a mobile browser for GitHub and the provider console. [Migrating an existing setup](#migration-and-token-rotation)
 
 | Task | What to enter with the default account and port |
 | --- | --- |
@@ -25,10 +25,10 @@ Both integrations fetch `GITHUB_TOKEN` from the VPS's Doppler service and use SS
 
 ## 1. Configure GitHub
 
-1. Open **Repository → Settings → Environments**. Create or select `development`. Under **Deployment branches and tags → Selected branches and tags**, allow only the exact trusted default branch. Allow no tags. Required approvals also apply to automatic deployments.
+1. Open **Repository → Settings → Environments**. Create or select `bootstrap` and `development`. For **both**, under **Deployment branches and tags → Selected branches and tags**, allow only the exact trusted default branch. Allow no tags. Required approvals on `development` also apply to automatic deployments.
 2. In your GitHub account, open **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Choose the repository owner, a short expiration and **Only select repositories**. Select just this repository. Grant **Repository permissions → Environments → Read and write**. GitHub includes read-only Metadata. Leave other optional permissions off. Obtain organization approval if required.
-3. Save the token as the **environment secret** `GH_BOOTSTRAP_TOKEN` in `development`, either directly or via [Doppler sync](#sync-the-token-from-doppler). GitHub scopes this permission to the repository, so it can manage settings across its environments. The settings step uses it when you supply a fingerprint.
-4. Configure the remaining settings in `development`. Avoid duplicate repository and organization settings with the same names.
+3. Save `GH_BOOTSTRAP_TOKEN` as an **environment secret** only in `bootstrap`, either directly or via [Doppler sync](#sync-the-token-from-doppler). Only the settings job uses it. Its permission covers all environments in the repository, including `development`.
+4. Configure the following secrets and variables in `development` only. Avoid duplicate repository and organization settings with the same names.
 
 | Name | Kind | How to set it |
 | --- | --- | --- |
@@ -43,11 +43,11 @@ Passwordless sudo allows anyone with development account access to become root. 
 
 ### Sync the token from Doppler
 
-If you already sync to the old `bootstrap` environment, reuse the existing Doppler config and token. Set up the new sync to **development** first.
+If Doppler already syncs `github` to the `bootstrap` environment, keep that sync. No extra Doppler service token is needed.
 
 1. For a new setup, open the Doppler project and choose **Options → Create Environment**. Name it `GitHub` and use its root config `github`. Store `GH_BOOTSTRAP_TOKEN` there. Keep it separate from the application config read by the VPS's `DOPPLER_TOKEN`.
-2. Under **Syncs → GitHub**, authorize the Doppler GitHub app for this repository. Choose config `github`, feature **Actions**, sync target **Repository** and the repository you deploy from. Set **Environment** to `development` and **Sync Unmasked Secrets as Variables** to **No**. Choose **Create Sync**. Doppler syncs all secrets in the selected config, so avoid names managed by the deployment itself.
-3. In **GitHub → Settings → Environments → development → Environment secrets**, verify that `GH_BOOTSTRAP_TOKEN` appears. Retire the old sync to `bootstrap` once the new one works. No extra Doppler service token is needed for this sync.
+2. Under **Syncs → GitHub**, authorize the Doppler GitHub app for this repository. Choose config `github`, feature **Actions**, sync target **Repository** and the repository you deploy from. Set **Environment** to `bootstrap` and **Sync Unmasked Secrets as Variables** to **No**. Choose **Create Sync**. Doppler syncs all secrets in the selected config, so keep only `GH_BOOTSTRAP_TOKEN` there.
+3. In **GitHub → Settings → Environments → bootstrap → Environment secrets**, verify that `GH_BOOTSTRAP_TOKEN` appears.
 
 Wait for the active deployment to finish before changing shared settings. The workflows serialize deployments, but GitHub's [REST API](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests-if-appropriate) lacks conditional writes for these endpoints. Another administrator or API client could change a setting between the final check and the write.
 
@@ -84,7 +84,11 @@ Open **Actions → Deploy VPS → Run workflow** on the default branch.
 | `host_fingerprint` | Current Ed25519 SHA256 value from the trusted console for a new or reinstalled server. Entering it authorizes replacement of the saved key for this endpoint after an exact match. |
 | `user_public_key` | Optional OpenSSH public key from your SSH app or workstation. Supply only the public part. |
 
-Run the workflow and check its summary. The runner compares the scanned key with the supplied fingerprint before changing settings or sending a password. Without a fingerprint, SSH requires the saved key. A missing or changed key stops the deployment.
+Submit the form once and check the run summary. With a fingerprint, three jobs run in order.
+
+1. **Resolve** (`development`) checks the scanned host key against your fingerprint before any settings change or password login.
+2. **Settings** (`bootstrap`) saves the verified host in `development` and creates the shared deployment key there if needed. It removes any newly generated key files from its runner.
+3. **Deploy** (`development`) reads the saved private key when the job starts, even on the first run. It establishes access and installs the tools.
 
 The runner tests the development login and sudo first. Only an explicit public-key rejection during a manual run with a verified fingerprint permits initial login. Without a temporary password, the initial administrator must already accept the deployment key and have administrative access. The workflow preserves existing authorized keys.
 
@@ -130,7 +134,9 @@ The action authenticates as that user with `ANSIBLE_SSH_PRIVATE_KEY`, checks the
 
 ## 3. Apply later changes
 
-Open **Actions → Deploy VPS → Run workflow** on the default branch. Enter the address or alias and adjust the development username and port if needed. Leave `bootstrap_password` and `host_fingerprint` empty. Routine deployment uses the saved deployment key and trusted host entry.
+Open **Actions → Deploy VPS → Run workflow** on the default branch. Enter the address or alias and adjust the development username and port if needed. Leave `bootstrap_password` and `host_fingerprint` empty. SSH requires the saved deployment key and a matching host entry.
+
+For address-only and automatic updates, GitHub runs just the **Deploy** job in `development`. It skips `bootstrap` and needs no `GH_BOOTSTRAP_TOKEN`.
 
 Open a PR and review its validation results. After a merge, a successful **Validate playbooks** run for the current `main` push triggers **Deploy VPS**. The automatic run processes inventory servers one at a time using existing access only. It never attempts initial login.
 
@@ -149,7 +155,7 @@ Start a **new** Deploy VPS run so you can supply the right inputs for the curren
 | Where it stopped | Safe action |
 | --- | --- |
 | Fingerprint or network check | Confirm the address, DNS, port, firewall and installed system's Ed25519 key in KVM. Never accept a key from the failed scan. |
-| GitHub settings | Check token expiration, organization approval, permissions and the `development` environment. Start a fresh run with the verified fingerprint. Already saved keys are reused. |
+| GitHub settings | Check `GH_BOOTSTRAP_TOKEN` in `bootstrap`, its expiration, organization approval and permission to update `development`. Start a fresh run with the verified fingerprint. Already saved keys are reused. |
 | Password change required | Complete the change in KVM, reconnect as `debian` and start a fresh run with the new password and verified fingerprint. **Re-run jobs** reuses the old inputs. |
 | Initial administrator rejected the deployment key | A newly generated key is not installed on a fresh VPS. Supply the current `bootstrap_password` for `bootstrap_user` and the verified fingerprint. The development account's `SUDO_PASSWORD` cannot log in as `debian`. |
 | Initial login or account creation | Verify the current initial password, SSH password access and sudo privileges. Use the same development account. Existing passwords are preserved even when key installation was interrupted. |
@@ -163,10 +169,13 @@ Confirm the reinstall and address through OVHcloud. Get the **new** fingerprint 
 
 ### Migration and token rotation
 
-- The combined **Deploy VPS** uses only the `development` environment. Keep the existing private key, verified hosts, sudo and Doppler settings. Move `GH_BOOTSTRAP_TOKEN` to `development` directly or [update the Doppler sync](#sync-the-token-from-doppler). Retire the old `bootstrap` environment once it has no other users. The workflow ignores the legacy `BOOTSTRAP_PASSWORD` secret. Remove it once you have confirmed it is no longer needed.
+Keep the existing deployment key, verified hosts, sudo settings and `DOPPLER_TOKEN` in `development`. Wait for active deployments to finish before changing settings.
+
+- **From single-job Deploy VPS** — Set up `bootstrap` as [described above](#1-configure-github). Save `GH_BOOTSTRAP_TOKEN` there from its original source or [sync it from Doppler](#sync-the-token-from-doppler). Verify it appears in `bootstrap`, retire any sync of that token to `development` and remove the old copy from `development`.
+- **From Initialize VPS and Deploy VPS** — Keep both environments and any existing `github` → `bootstrap` Doppler sync. Use **Deploy VPS** for both operations. For password setup, enter the temporary password in the form. Remove the unused `BOOTSTRAP_PASSWORD` secret once no other workflow needs it.
 - If only `SUDO_PRIVATE_KEY` exists, restore the same unencrypted private key from your secure original as `development` → `ANSIBLE_SSH_PRIVATE_KEY`. GitHub cannot show you its value. If the original is unavailable, recover access and coordinate a separate key migration across all hosts. Verify every host before retiring the legacy secret.
-- Replace `GH_BOOTSTRAP_TOKEN` at its source, verify the sync if applicable, then revoke the old one under **Developer settings → Personal access tokens → Fine-grained tokens**. Routine deployment with a saved host key and **Upload public SSH key** work without that token.
+- To rotate `GH_BOOTSTRAP_TOKEN`, replace it at its source, verify the sync if applicable, then revoke the old one under **Developer settings → Personal access tokens → Fine-grained tokens**. Routine deployment with a saved host key and **Upload public SSH key** work without that token.
 
 ## What runs on the controller
 
-[Deploy VPS](../.github/workflows/deploy.yml) validates the checked-out playbooks and runs the [deployment adapter](../scripts/github-deploy.py) in a single job. On first setup, the runner saves the generated private key in GitHub and uses a private temporary copy immediately. The runner uses a one-host inventory, strict host checking and separate SSH control paths. Only routine configuration receives the Doppler service token. [Test coverage](development.md#verification)
+[Deploy VPS](../.github/workflows/deploy.yml) validates the checked-out playbooks and runs the [deployment adapter](../scripts/github-deploy.py) with a one-host inventory, strict host checking and separate SSH control paths. Only routine configuration receives the Doppler service token. [Job details](development.md#github-actions-entry-points) · [Test coverage](development.md#verification)

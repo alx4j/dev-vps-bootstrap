@@ -4,8 +4,8 @@ import json
 import os
 
 target = json.loads(os.environ["TARGET"] or "{}") or {}
-settings = json.loads(os.environ["SETTINGS"] or "{}") or {}
-access = json.loads(os.environ["ACCESS"] or "{}") or {}
+settings = json.loads(os.environ.get("SETTINGS") or "{}") or {}
+access = json.loads(os.environ.get("ACCESS") or "{}") or {}
 deploy = os.environ.get("DEPLOYMENT") or "skipped"
 ready = bool(access.get("lock"))
 saved = target.get("saved") == "true"
@@ -13,7 +13,7 @@ saved = target.get("saved") == "true"
 if not saved and not target.get("verified"):
     next_step = target.get("error") or "Check inputs and connectivity. First setup requires the console fingerprint."
 elif not saved and not settings.get("hosts"):
-    next_step = "Check GH_BOOTSTRAP_TOKEN in development and review the saved host keys."
+    next_step = "Check GH_BOOTSTRAP_TOKEN in the bootstrap environment and the saved host keys in development."
 elif not ready:
     next_step = access.get("error") or "Check SSH, sudo and the pending password lock."
 elif deploy != "success":

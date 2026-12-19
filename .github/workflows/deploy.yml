@@ -48,21 +48,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # Only first setup and reinstalls need the bootstrap environment.
+  resolve:
     if: >-
-      (github.event_name == 'workflow_dispatch' &&
-       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-      (github.event_name == 'workflow_run' &&
-       github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'main' &&
-       github.event.workflow_run.head_sha == github.sha &&
-       github.event.workflow_run.head_repository.full_name == github.repository &&
-       github.event.workflow_run.conclusion == 'success')
+      github.event_name == 'workflow_dispatch' && inputs.host_fingerprint != '' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     environment: development
+    outputs:
+      address: ${{ steps.scan.outputs.address }}
+      user: ${{ steps.scan.outputs.user }}
+      port: ${{ steps.scan.outputs.port }}
+      verified: ${{ steps.scan.outputs.verified }}
+      existing: ${{ steps.scan.outputs.existing }}
+      digest: ${{ steps.scan.outputs.digest }}
     steps:
-      - name: Mask the temporary password before other steps
+      - &mask
+        name: Mask the temporary password before other steps
         id: mask
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -77,20 +80,97 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
                   print("provided=true", file=stream)
           PY
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - &python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
-      - name: Install pinned Ansible dependencies
+      - &install
+        name: Install pinned Ansible dependencies
         run: scripts/setup
       - name: Validate the checked-out playbooks
+        run: scripts/check
+      - name: Resolve the selected server and verify any new host key
+        id: scan
+        env: &scan-env
+          DEPLOY_SSH_PORT: ${{ vars.ANSIBLE_SSH_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.ANSIBLE_KNOWN_HOSTS }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
+          LEGACY_KEY: ${{ secrets.SUDO_PRIVATE_KEY != '' && 'present' || '' }}
+          SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
+        run: &scan-script |
+          export PATH="$PWD/.venv/bin:$PATH"
+          python3 scripts/github-deploy.py --resolve
+      - name: Summarize failed verification
+        if: failure()
+        env:
+          TARGET: ${{ toJSON(steps.scan.outputs) }}
+          PERSONAL: ${{ inputs.user_public_key != '' }}
+          PASSWORD_PROVIDED: ${{ steps.mask.outputs.provided }}
+        run: python3 scripts/deploy-summary.py
+
+  settings:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: bootstrap
+    outputs:
+      key: ${{ steps.settings.outputs.key }}
+      hosts: ${{ steps.settings.outputs.hosts }}
+    steps:
+      - *mask
+      - *checkout
+      - name: Save verified host and prepare the shared deployment key
+        id: settings
+        env:
+          GH_BOOTSTRAP_TOKEN: ${{ secrets.GH_BOOTSTRAP_TOKEN }}
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          EXISTING_KEY: ${{ needs.resolve.outputs.existing }}
+          HOSTS_DIGEST: ${{ needs.resolve.outputs.digest }}
+        run: python3 scripts/vps_settings.py prepare
+      - name: Summarize failed settings update
+        if: failure()
+        env:
+          TARGET: ${{ toJSON(needs.resolve.outputs) }}
+          SETTINGS: ${{ toJSON(steps.settings.outputs) }}
+          PERSONAL: ${{ inputs.user_public_key != '' }}
+          PASSWORD_PROVIDED: ${{ steps.mask.outputs.provided }}
+        run: python3 scripts/deploy-summary.py
+
+  # Read development secrets afresh after settings. Routine deployments
+  # must run even though both preparation jobs are skipped.
+  deploy:
+    needs: [resolve, settings]
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+         (inputs.host_fingerprint == '' ||
+          (needs.resolve.result == 'success' && needs.settings.result == 'success'))) ||
+        (github.event_name == 'workflow_run' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main' &&
+         github.event.workflow_run.head_sha == github.sha &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: development
+    steps:
+      - *mask
+      - *checkout
+      - *python
+      - *install
+      - name: Validate the checked-out playbooks
+        if: github.event_name == 'workflow_run' || inputs.host_fingerprint == ''
         run: scripts/check
       - name: Configure inventory servers with existing access
         if: github.event_name == 'workflow_run'
@@ -105,34 +185,17 @@ jobs:
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
           python3 scripts/github-deploy.py --update-inventory
-      - name: Resolve the selected server and verify any new host key
+      - name: Resolve the selected server with saved access
         id: scan
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          DEPLOY_SSH_PORT: ${{ vars.ANSIBLE_SSH_PORT }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.ANSIBLE_KNOWN_HOSTS }}
-          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
-          LEGACY_KEY: ${{ secrets.SUDO_PRIVATE_KEY != '' && 'present' || '' }}
-          SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
-        run: |
-          export PATH="$PWD/.venv/bin:$PATH"
-          python3 scripts/github-deploy.py --resolve
-      - name: Save verified host and prepare the shared deployment key
-        id: settings
-        if: github.event_name == 'workflow_dispatch' && steps.scan.outputs.verified != ''
-        env:
-          GH_BOOTSTRAP_TOKEN: ${{ secrets.GH_BOOTSTRAP_TOKEN }}
-          VERIFIED_HOST: ${{ steps.scan.outputs.verified }}
-          EXISTING_KEY: ${{ steps.scan.outputs.existing }}
-          HOSTS_DIGEST: ${{ steps.scan.outputs.digest }}
-        run: python3 scripts/vps_settings.py prepare
+        if: github.event_name == 'workflow_dispatch' && inputs.host_fingerprint == ''
+        env: *scan-env
+        run: *scan-script
       - name: Verify SSH and sudo and establish access if needed
         id: access
         if: github.event_name == 'workflow_dispatch'
         env:
-          VERIFIED_HOST: ${{ steps.scan.outputs.verified }}
-          GENERATED_KEY: ${{ steps.settings.outputs.key == 'Generated' }}
-          DEPLOY_SSH_PORT: ${{ steps.scan.outputs.port }}
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          DEPLOY_SSH_PORT: ${{ needs.resolve.outputs.port || steps.scan.outputs.port }}
           DEPLOY_KNOWN_HOSTS: ${{ vars.ANSIBLE_KNOWN_HOSTS }}
           DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
           SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
@@ -145,9 +208,8 @@ jobs:
         env:
           PROJECTS_DIR: ${{ vars.PROJECTS_DIR }}
           PROJECTS_TOPIC: ${{ vars.PROJECTS_TOPIC }}
-          VERIFIED_HOST: ${{ steps.scan.outputs.verified }}
-          GENERATED_KEY: ${{ steps.settings.outputs.key == 'Generated' }}
-          DEPLOY_SSH_PORT: ${{ steps.scan.outputs.port }}
+          VERIFIED_HOST: ${{ needs.resolve.outputs.verified }}
+          DEPLOY_SSH_PORT: ${{ needs.resolve.outputs.port || steps.scan.outputs.port }}
           DEPLOY_KNOWN_HOSTS: ${{ vars.ANSIBLE_KNOWN_HOSTS }}
           DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}
           SUDO_PASSWORD: ${{ secrets.SUDO_PASSWORD }}
@@ -155,14 +217,11 @@ jobs:
         run: |
           export PATH="$PWD/.venv/bin:$PATH"
           python3 scripts/github-deploy.py --site
-      - name: Remove the temporary deployment key
-        if: always() && github.event_name == 'workflow_dispatch'
-        run: rm -rf -- "${RUNNER_TEMP:?}/vps-deploy-key"
       - name: Summarize access and deployment
         if: always() && github.event_name == 'workflow_dispatch'
         env:
-          TARGET: ${{ toJSON(steps.scan.outputs) }}
-          SETTINGS: ${{ toJSON(steps.settings.outputs) }}
+          TARGET: ${{ inputs.host_fingerprint != '' && toJSON(needs.resolve.outputs) || toJSON(steps.scan.outputs) }}
+          SETTINGS: ${{ toJSON(needs.settings.outputs) }}
           ACCESS: ${{ toJSON(steps.access.outputs) }}
           DEPLOYMENT: ${{ steps.site.outcome }}
           PERSONAL: ${{ inputs.user_public_key != '' }}

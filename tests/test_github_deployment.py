@@ -550,6 +550,11 @@ class SetupSequenceTests(unittest.TestCase):
                     self.assertEqual(DEPLOY.main(stage="access"), 1)
                 run.assert_not_called()
                 os.environ["VERIFIED_HOST"] = "192.0.2.10 " + PUBLIC_KEY
+                for stale in ("", "other " + PUBLIC_KEY):
+                    os.environ["DEPLOY_KNOWN_HOSTS"] = stale
+                    self.assertEqual(DEPLOY.main(stage="access"), 1)
+                run.assert_not_called()
+                os.environ["DEPLOY_KNOWN_HOSTS"] = os.environ["VERIFIED_HOST"] + "\n"
                 self.assertEqual(DEPLOY.main(stage="site"), 0)
                 self.assertEqual(run.call_args.args[1], "site")
                 self.assertNotIn(password, str(run.call_args))
@@ -712,6 +717,25 @@ class WorkflowMaskingTests(unittest.TestCase):
         self.assertIn("Deployment result | Failure", report)
         self.assertNotIn("never-display", report)
 
+    def test_early_failure_summary_points_to_the_correct_environment(self):
+        for target, reason in (({"verified": "demo key"}, "GH_BOOTSTRAP_TOKEN in the bootstrap environment"),
+                               ({"error": "Fingerprint mismatch."}, "Fingerprint mismatch.")):
+            with tempfile.TemporaryDirectory() as directory:
+                summary = Path(directory) / "summary"
+                subprocess.run([sys.executable, str(ROOT / "scripts/deploy-summary.py")], check=True,
+                               env={"TARGET": json.dumps(target), "PERSONAL": "false", "PASSWORD_PROVIDED": "false",
+                                    "GITHUB_STEP_SUMMARY": str(summary)})
+                self.assertIn(reason, summary.read_text())
+
+    def job_enabled(self, job, github, fingerprint="", resolve="skipped", settings="skipped", cancelled=False):
+        expression = " ".join(job["if"].split()).replace("&&", "and").replace("||", "or")
+        expression = expression.replace("!cancelled()", "not cancelled")
+        return eval(expression, {"__builtins__": {}}, {
+            "github": github, "format": lambda value, arg: value.format(arg),
+            "inputs": SimpleNamespace(host_fingerprint=fingerprint), "cancelled": cancelled,
+            "needs": SimpleNamespace(resolve=SimpleNamespace(result=resolve), settings=SimpleNamespace(result=settings)),
+        })
+
     def test_only_successful_main_push_validation_can_start_an_automatic_run(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))
@@ -719,7 +743,6 @@ class WorkflowMaskingTests(unittest.TestCase):
             "workflows": ["Validate playbooks"], "types": ["completed"], "branches": ["main"],
         })
         job = workflow["jobs"]["deploy"]
-        expression = " ".join(job["if"].split()).replace("&&", "and").replace("||", "or")
         base = {"event_name": "workflow_run", "ref": "refs/heads/main", "repository": "owner/repo", "sha": "current-main",
                 "event": {"repository": {"default_branch": "main"}, "workflow_run": {
                     "event": "push", "head_branch": "main", "head_repository": {"full_name": "owner/repo"},
@@ -733,12 +756,21 @@ class WorkflowMaskingTests(unittest.TestCase):
             context["event"]["workflow_run"].update(changed)
             github = json.loads(json.dumps(context), object_hook=lambda value: SimpleNamespace(**value))
             with self.subTest(event=changed):
-                self.assertEqual(eval(expression, {"__builtins__": {}}, {"github": github}), expected)
+                self.assertEqual(self.job_enabled(job, github), expected)
+                self.assertFalse(self.job_enabled(workflow["jobs"]["resolve"], github, "fingerprint"))
         for branch, expected in (("main", True), ("feature", False)):
             context = {**base, "event_name": "workflow_dispatch", "ref": f"refs/heads/{branch}"}
             github = json.loads(json.dumps(context), object_hook=lambda value: SimpleNamespace(**value))
-            self.assertEqual(eval(expression, {"__builtins__": {}, "format": lambda value, arg: value.format(arg)},
-                                  {"github": github}), expected)
+            resolve = workflow["jobs"]["resolve"]
+            self.assertFalse(self.job_enabled(resolve, github))
+            self.assertEqual(self.job_enabled(resolve, github, "fingerprint"), expected)
+            self.assertEqual(self.job_enabled(job, github), expected)
+            self.assertFalse(self.job_enabled(job, github, cancelled=True))
+            for status in ("failure", "cancelled", "skipped", "success"):
+                self.assertEqual(self.job_enabled(job, github, "fingerprint", "success", status),
+                                 expected and status == "success")
+                self.assertFalse(self.job_enabled(job, github, "fingerprint", "failure", status))
+            self.assertFalse(self.job_enabled(job, github, "fingerprint", "success", "success", cancelled=True))
         checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
         self.assertEqual(checkout["with"]["ref"], "${{ github.event.workflow_run.head_sha || github.sha }}")
 
@@ -758,7 +790,12 @@ class WorkflowMaskingTests(unittest.TestCase):
     def test_one_manual_form_shares_the_deployment_job(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
         self.assertFalse((ROOT / ".github/workflows/initialize.yml").exists())
-        self.assertEqual(list(workflow["jobs"]), ["deploy"])
+        jobs = workflow["jobs"]
+        self.assertEqual({name: job["environment"] for name, job in jobs.items()},
+                         {"resolve": "development", "settings": "bootstrap", "deploy": "development"})
+        self.assertEqual(jobs["settings"]["needs"], "resolve")
+        self.assertNotIn("if", jobs["settings"])  # Require the default success() gate.
+        self.assertEqual(jobs["deploy"]["needs"], ["resolve", "settings"])
         job = workflow["jobs"]["deploy"]
         self.assertEqual(job["environment"], "development")
         self.assertEqual(workflow["concurrency"], {"group": "ansible-deployment", "cancel-in-progress": False})
@@ -776,6 +813,8 @@ class WorkflowMaskingTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
         first = workflow["jobs"]["deploy"]["steps"][0]
         self.assertEqual(first["id"], "mask")
+        for job in workflow["jobs"].values():
+            self.assertEqual(job["steps"][0], first)
         self.assertNotIn("inputs.bootstrap_password", json.dumps(workflow))
         with tempfile.TemporaryDirectory() as directory:
             event, outputs = Path(directory) / "event", Path(directory) / "outputs"
@@ -785,11 +824,22 @@ class WorkflowMaskingTests(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), "::add-mask::value%25%0D%0A::warning::$(exit 1)")
             self.assertEqual(outputs.read_text().strip(), "provided=true")
 
-    def test_deployment_credentials_and_same_job_cleanup(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())
-        steps = workflow["jobs"]["deploy"]["steps"]
+    def test_deployment_credentials_are_scoped_to_their_job(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/deploy.yml").read_text())["jobs"]
+        self.assertEqual(set(jobs["resolve"]["outputs"]), {"address", "user", "port", "verified", "existing", "digest"})
+        self.assertEqual(set(jobs["settings"]["outputs"]), {"key", "hosts"})
+        for name, job in jobs.items():
+            body = json.dumps(job)
+            self.assertEqual("secrets.GH_BOOTSTRAP_TOKEN" in body, name == "settings")
+            self.assertEqual("secrets.ANSIBLE_SSH_PRIVATE_KEY" in body, name in ("resolve", "deploy"))
+            self.assertEqual("secrets.SUDO_PASSWORD" in body, name in ("resolve", "deploy"))
+            self.assertEqual("secrets.DOPPLER_TOKEN" in body, name == "deploy")
+            self.assertNotIn("secrets.", json.dumps(job.get("outputs")))
+            self.assertNotIn("GENERATED_KEY", body)
+            self.assertNotIn("vps-deploy-key", body)
+        steps = [step for job in jobs.values() for step in job["steps"]]
         ids = [step["id"] for step in steps if "id" in step]
-        self.assertEqual(ids, ["mask", "scan", "settings", "access", "site"])
+        self.assertEqual(ids, ["mask", "scan", "mask", "settings", "mask", "scan", "access", "site"])
         for step in steps:
             body = json.dumps(step)
             run = step.get("run", "")
@@ -798,22 +848,20 @@ class WorkflowMaskingTests(unittest.TestCase):
             self.assertEqual("secrets.GH_BOOTSTRAP_TOKEN" in body, step.get("id") == "settings")
             self.assertEqual("secrets.DOPPLER_TOKEN" in body, "--site" in run or "--update-inventory" in run)
             if step.get("id") == "settings":
-                self.assertIn("steps.scan.outputs.verified != ''", step["if"])
+                self.assertIn("needs.resolve.outputs.verified", step["env"]["VERIFIED_HOST"])
                 self.assertNotIn("secrets.ANSIBLE_SSH_PRIVATE_KEY", body)
             if "github-deploy.py" in run:
                 self.assertEqual(step["env"]["DEPLOY_SSH_PRIVATE_KEY"], "${{ secrets.ANSIBLE_SSH_PRIVATE_KEY }}")
                 self.assertEqual(step["env"]["SUDO_PASSWORD"], "${{ secrets.SUDO_PASSWORD }}")
             if step.get("id") in ("site", "access"):
-                self.assertIn("steps.settings.outputs.key", step["env"]["GENERATED_KEY"])
-                self.assertIn("steps.scan.outputs.verified", step["env"]["VERIFIED_HOST"])
+                self.assertIn("needs.resolve.outputs.verified", step["env"]["VERIFIED_HOST"])
+                self.assertIn("needs.resolve.outputs.port", step["env"]["DEPLOY_SSH_PORT"])
+                self.assertIn("steps.scan.outputs.port", step["env"]["DEPLOY_SSH_PORT"])
             if "--site" in run or "--update-inventory" in run:
                 self.assertEqual(step["env"]["PROJECTS_DIR"], "${{ vars.PROJECTS_DIR }}")
                 self.assertEqual(step["env"]["PROJECTS_TOPIC"], "${{ vars.PROJECTS_TOPIC }}")
-            if "if" in step and "--update-inventory" not in run:
+            if step.get("id") in ("access", "site", "mask"):
                 self.assertIn("github.event_name == 'workflow_dispatch'", step["if"])
-        cleanup = next(step for step in steps if "rm -rf" in step.get("run", ""))
-        self.assertIn("always()", cleanup["if"])
-        self.assertIn("vps-deploy-key", cleanup["run"])
 
 
 if __name__ == "__main__":

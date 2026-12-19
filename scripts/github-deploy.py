@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from vps_settings import fingerprint, output, parse_fingerprint, verify_host
+from vps_settings import fingerprint, merge_hosts, output, parse_fingerprint, verify_host
 
 
 INVENTORY = Path(__file__).resolve().parents[1] / "inventories/development/hosts.yml"
@@ -476,8 +476,8 @@ def upload_public_key(inputs, environment):
 
 
 def manual_environment(environment, variables, expected):
-    # Secrets and variables are snapshotted at job start. Use only the freshly
-    # verified endpoint and the private runner file when this run created a key.
+    # A retried job must still match both the console fingerprint and the
+    # entry saved by the settings job. Pin only that key for this connection.
     env = environment.copy()
     if expected:
         address = variables["ansible_host"].lower()
@@ -487,12 +487,9 @@ def manual_environment(environment, variables, expected):
         if (not verified.startswith(host + " ssh-ed25519 ") or len(verified.splitlines()) != 1
                 or fingerprint(verified.split(" ", 1)[1]) != parse_fingerprint(expected)):
             raise ValueError("Endpoint or host key changed. Recheck the console fingerprint and restart Deploy VPS.")
+        if merge_hosts(env.get("DEPLOY_KNOWN_HOSTS", ""), verified)[1] != "Unchanged":
+            raise ValueError("Verified host missing or changed in development. Start a fresh Deploy VPS run.")
         env["DEPLOY_KNOWN_HOSTS"] = verified
-        if env.get("GENERATED_KEY") == "true":
-            key = Path(env["RUNNER_TEMP"]) / "vps-deploy-key" / "id"
-            if env.get("DEPLOY_SSH_PRIVATE_KEY") or key.is_symlink() or key.stat().st_mode & 0o077:
-                raise ValueError("Unexpected deployment key state. Restart Deploy VPS.")
-            env["DEPLOY_SSH_PRIVATE_KEY"] = key.read_text()
     return env
 
 

@@ -44,7 +44,13 @@ The examples select the inventory alias `dev01`. Substitute yours throughout. Ke
 
 ## GitHub Actions entry points
 
-[Deploy VPS](../.github/workflows/deploy.yml) uses one job in the `development` environment. On a manual run, `scripts/github-deploy.py --resolve` resolves the target and checks any supplied fingerprint. Only `scripts/vps_settings.py prepare` uses `GH_BOOTSTRAP_TOKEN`. GitHub reads environment secrets at job start, so the first run uses the newly generated key from a private temporary directory on the same runner. Later runs use the saved secret. The runner also uses the verified host entry immediately.
+[Deploy VPS](../.github/workflows/deploy.yml) uses one form. Supplying a host fingerprint starts three jobs in sequence.
+
+1. **Resolve** (`development`) runs `scripts/github-deploy.py --resolve` to select the endpoint and verify its Ed25519 fingerprint.
+2. **Settings** (`bootstrap`) runs `scripts/vps_settings.py prepare` with `GH_BOOTSTRAP_TOKEN`. It saves the verified host in `development`. If it generates a deployment key, it saves the private key as `development` → `ANSIBLE_SSH_PRIVATE_KEY` and deletes the temporary files before the job ends.
+3. **Deploy** (`development`) reads the saved key. GitHub loads environment secrets at job start, so a newly generated key is available in the same workflow run without passing it through job outputs or artifacts.
+
+Address-only and automatic inventory updates need just **Deploy**. They use existing access and skip the `bootstrap` environment.
 
 `--access` checks the development key and sudo. With a verified fingerprint, an explicit rejection of the development key permits initial login. A password bootstrap records the real login and UID. A fresh key login must pass both identity and sudo checks before locking the initial password. `--site` then runs regular configuration through the development key. Use [local bootstrap](#bootstrap-and-apply) if you need to keep a password out of the workflow event.
 
