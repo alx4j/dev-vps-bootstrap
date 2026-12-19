@@ -1,22 +1,18 @@
 # Configure your development host
 
-Use inventory to choose settings for one server or a group. Role defaults supply the versions and policies shared across installations.
-
-## Account onboarding
-
-After bootstrap, follow the [first-login checklist](first-login.md). You can also jump to an individual step.
-
-- <a name="authorize-clickup-mcp"></a>[Authorize ClickUp MCP](first-login.md#authorize-clickup-mcp)
-- <a name="pair-moshi-with-the-qr-code"></a>[Pair Moshi with the QR code](first-login.md#pair-moshi-with-the-qr-code)
-- <a name="approve-tokeneconomizer-hooks"></a>[Approve TokenEconomizer hooks](first-login.md#approve-tokeneconomizer-hooks)
-
 ## Inventory and shared defaults
 
-The inventory lists your servers and their exceptions. Role defaults supply shared choices, including tool versions and SSH policy. Use the [development inventory](../inventories/development/hosts.yml) for Actions and an ignored `inventories/local/hosts.yml` for local runs. Start a local file from the [example inventory](../inventories/example/hosts.yml).
+Put settings for every server under `development.vars`. Put exceptions under the server's entry in `development.hosts`. A host setting takes priority over a group setting or [role default](../roles/dev_host/defaults/main.yml). Lists replace the entire default list.
 
-1. Put common settings under `development.vars`. For direct Ansible runs, the local inventory template sets `sudo_user: dev`. Override it per host as needed.
-2. Under `development.hosts`, use `user@hostname` for Actions update targets, for example `dev@vps.example.com`. The local template uses host aliases. Set `ansible_host` when the alias differs from the connection address. Put exceptions for that server under its name.
-3. For local runs, supply at least one approved **public** key. Replace the example below with your own. Include the deployment and workstation public keys you need. For Actions, bootstrap authorizes the runner key and any workstation public key supplied in the form. The example below is for direct Ansible runs.
+### GitHub Actions
+
+Edit the [development inventory](../inventories/development/hosts.yml). Name each server `user@hostname`, such as `dev@dev.alx4j.com`. For an alias, add `ansible_host` with the actual address. In **Deploy VPS**, enter just the address or alias and use the matching development account. [Add another server](github-deployment.md#add-another-server)
+
+For SSH, the workflow uses the first available value from the form's `ssh_port`, the server's `ansible_port`, the `ANSIBLE_SSH_PORT` environment variable or port 22. It uses that port for both SSH and the firewall rule. A form override lasts one run. Choose a port where SSH already listens.
+
+### Local Ansible
+
+Copy the [example inventory](../inventories/example/hosts.yml) to the ignored `inventories/local/hosts.yml`. Replace the address and supply at least one approved **public** key. Keep passwords, password hashes and private keys out of inventory.
 
 ```yaml
 all:
@@ -34,71 +30,63 @@ all:
           dev_host_projects_dir: code
 ```
 
-The example assumes SSH already listens on port `2222`. Host-specific settings win over role defaults. Lists replace their defaults. Ansible also accepts `group_vars` for deliberate shared overrides. Keep credentials, password hashes, and private keys out of inventories and tracked files.
-
-For GitHub Actions, [Deploy VPS](github-deployment.md#2-establish-access) accepts the alias without the `user@` prefix. A manual `ssh_port` overrides `ansible_port`, then the development variable `ANSIBLE_SSH_PORT`, then port 22. Actions sets both connection and firewall ports from the result. A form override lasts one run. Register per-server ports in [inventory](github-deployment.md#add-another-server) for future runs. These settings select an existing SSH listener.
+This example assumes SSH already listens on port 2222. For the standard port 22, omit both port settings. [Run locally](development.md#bootstrap-and-apply)
 
 ## Sudo authentication
 
-| Situation | What to supply |
-| --- | --- |
-| Initial VPS login via Actions | For password login, use a separate administrator. Enter its unique temporary password and the verified host fingerprint in the [Deploy VPS form](github-deployment.md#run-deploy-vps). GitHub retains form inputs. The workflow locks the administrator's local password after verifying replacement access. |
-| New development account via Actions | Omit `SUDO_PASSWORD` for passwordless sudo. For password-based sudo, set this environment secret before the first run. Choose a password distinct from the initial administrator's. |
-| Existing development account | Keep the current sudo method. If sudo requires a password, supply the existing one. Ansible sets a salted password hash only when creating an account. |
-| Local bootstrap with password-based sudo | A SHA-512 crypt or yescrypt hash through `SUDO_PASSWORD_HASH`. If using Doppler, resolve the name from your integrations mapping and inject it with the wrapper. Keep it out of shell history and command arguments. |
-| Routine local run | Use `--ask-become-pass` to enter the development user's sudo password. |
-| Passwordless sudo for local runs | Set `dev_host_passwordless_sudo: true` to install the validated sudoers rule. |
+Keep provider rescue access available. **Passwordless sudo gives anyone who controls the development account full root access.**
 
-Passwordless sudo gives anyone with access to the development account full root privileges. Keep provider rescue access available. Before switching to password-based sudo, set and verify the Linux password on each affected server. Adding `SUDO_PASSWORD` preserves an existing managed passwordless sudo rule. Changing that secret alone cannot set or rotate an existing user's password.
+| Task | What to set |
+| --- | --- |
+| Create the account with Actions | Omit `SUDO_PASSWORD` for passwordless sudo. For password-based sudo, set this secret in `development` before the first run. Use a different password from the [temporary administrator password](github-deployment.md#run-deploy-vps). |
+| Create the account locally | Supply a SHA-512 crypt or yescrypt hash through `SUDO_PASSWORD_HASH` from your secret manager. Keep it out of command arguments and shell history. For passwordless sudo, set `dev_host_passwordless_sudo: true`. |
+| Update a server with password-based sudo | Use the account's existing password in `SUDO_PASSWORD` for Actions or enter it at the `--ask-become-pass` prompt locally. |
+
+Ansible sets a Linux password only when it creates the account. Changing `SUDO_PASSWORD` later leaves the existing password and managed passwordless sudo rule in place. Set and test the account's Linux password before removing passwordless sudo.
 
 ## Common host overrides
 
-| What to change | Inventory setting |
+| Task | Setting |
 | --- | --- |
-| Development or initial account | `sudo_user` supplies `dev_host_user`. `dev_host_bootstrap_user` selects the initial local administrator, default `root`. |
-| SSH port and firewall | Set `ansible_port` to the existing listener and `dev_host_ssh_port` to the same value. Set `dev_host_enable_firewall: true` to allow SSH on that port and activate UFW. |
-| Automatic reboots | Set `dev_host_automatic_reboot: true` to allow unattended updates to reboot. Default is `false`. |
-| Projects folder | Set `dev_host_projects_dir` on one host or `PROJECTS_DIR` for the deployment. |
-| JDK and build tools | `dev_host_java_version`, `dev_host_jenv_java_alias`, `dev_host_jenv_revision`, and `dev_host_gradle_version`. |
-| Go, Rust, Bun, Herdr, or Codex | Review the corresponding version and checksum settings together. [Tool update reference](updates.md#change-the-right-pins-together) |
-| Codex configuration or instructions | `dev_host_codex_config_source` seeds a missing config. To manage `AGENTS.md` independently, disable `agent_toolkit_manage_instructions` and set `dev_host_codex_instructions_source`. |
+| Choose accounts for local runs | `sudo_user` sets the development user. `dev_host_bootstrap_user` selects the initial administrator, usually `root`. |
+| Enable the firewall | Set `dev_host_enable_firewall: true`. For local runs, match `dev_host_ssh_port` to `ansible_port`. |
+| Allow unattended upgrades to reboot | Set `dev_host_automatic_reboot: true`. The default is `false`. |
+| Change the [projects folder](#projects-directory) | Set `dev_host_projects_dir` for one host or `PROJECTS_DIR` for the deployment. |
+| Keep a tool at one release | Set its version under that host. [Hold or roll back a tool](updates.md#hold-or-roll-back-a-tool-on-one-vps) |
+| Supply a Codex config | Set `dev_host_codex_config_source` to create the file only if missing. |
+| Supply your own Codex instructions | Disable `agent_toolkit_manage_instructions` and set `dev_host_codex_instructions_source`. [Toolkit settings](agent-toolkit.md#inventory-settings) |
 
-Both Codex source paths default to empty. For custom files, use absolute paths in ignored `private/` on the controller. A GitHub runner needs its own copies. Ansible uses private permissions and suppresses file contents and diffs. [Host defaults](../roles/dev_host/defaults/main.yml) · [Toolkit ownership](agent-toolkit.md)
+For Codex files, use absolute paths in the controller's ignored `private/` directory. A GitHub runner needs its own copies. Ansible applies private permissions and hides contents and diffs.
 
 ## Managed state and ownership
 
-| On each run | What that means on the VPS |
-| --- | --- |
-| Access | Before disabling SSH password login, Ansible opens a fresh public-key connection as the development user and checks sudo. It preserves unrelated authorized keys and groups. Each apply checks the installed global settings with `sshd -T`. A changed policy also triggers a reload and a fresh login check. Defaults disable root, password, and keyboard-interactive SSH login. Review any client-specific `Match` rules on an existing host. |
-| Updates and firewall | Daily APT timers apply the distribution's configured unattended upgrades. Automatic reboots default to off. Ansible adds Mosh's UDP rule (`60000:61000`). Enabling UFW is a separate choice. |
-| Shell and services | The role clears the static `/etc/motd` banner, loads the development environment in Bash, enables user lingering, and starts `moshi-hook.service`. |
-| Files to review on an existing host | Ansible owns the SSH drop-in `00-hardening.conf`, APT files `20auto-upgrades` and `52ansible-unattended-upgrades`, the Moshi user unit, and the optional `90-<user>-ansible` sudoers file. |
+- **SSH** — Before disabling password login, Ansible checks a new development-user key login and sudo. It preserves unrelated keys and groups. By default, `00-hardening.conf` disables root, password and keyboard-interactive SSH login. Ansible checks global settings with `sshd -T` and tests a new login after reloading a changed policy. Review any existing `Match` rules separately.
+- **Updates and firewall** — Daily APT timers use the distribution's unattended upgrade policy. Ansible manages `20auto-upgrades`, `52ansible-unattended-upgrades` and a Mosh rule for UDP ports 60000–61000. Enabling UFW is optional.
+- **Account and services** — Ansible manages the optional `90-<user>-ansible` sudoers rule, clears `/etc/motd`, enables user lingering and starts the managed `moshi-hook.service`.
 
 ## Projects directory
 
-Set the GitHub `PROJECTS_DIR` variable to a **folder name**, such as `code`. Blank uses `projects`. Use letters, digits, underscores, hyphens, and dots, with no leading dot. The destination must be a real directory inside the user's home. Ansible creates it with mode `0700`. In the remote shell, `PROJECTS_DIR` contains its full path.
+Set `PROJECTS_DIR` in GitHub's `development` environment to a folder name such as `code`. Blank uses `projects`. Use letters, digits, underscores, hyphens and dots, with no leading dot. The folder must be a real directory inside the user's home. Ansible creates it with mode `0700`.
 
-```bash
-cd "$PROJECTS_DIR"
-```
-
-Changing the name starts a separate directory and leaves the old projects and sync state in place. [Choose projects and recover older archives](work-repositories.md)
+On the VPS, `cd "$PROJECTS_DIR"` opens the full path. Changing the name leaves the old folder and sync state in place. [Choose projects and recover older archives](work-repositories.md)
 
 ## Java selection
 
-SDKMAN installs the pinned Zulu JDK and Gradle. jenv selects the JDK and sets `JAVA_HOME`. In a new shell, inspect the default, then choose Java for a project from its checkout.
+SDKMAN installs Gradle and the newest Zulu 25 LTS build by default. jenv selects Java and sets `JAVA_HOME`. In a project checkout, run these commands to choose the managed JDK.
 
 ```bash
 jenv versions
-java -version
 jenv local zulu-25
+java -version
 ```
 
-`jenv local` writes `.java-version` for that directory and its children. SDKMAN project switching is disabled. Existing project files, other registered JDKs, and old installations survive updates. Ansible owns the default jenv alias. To upgrade Java 25, change `dev_host_java_version` to a value from `sdk list java`. Projects using `zulu-25` follow that alias. Choose a new alias for a new major version. Give services an explicit Java environment and restart processes that need the new JDK.
+`jenv local` writes `.java-version` for this directory and its children. Projects using `zulu-25` follow updates to that alias. Ansible keeps existing project files and other registered JDKs. SDKMAN project switching stays off.
+
+For another major version, set `dev_host_java_version` to the full Zulu identifier from `sdk list java` and choose a matching `dev_host_jenv_java_alias`. Restart services that need the new JDK.
 
 ## Go, Rust, and command lookup
 
-New Bash shells can run `go`, `rustc`, `cargo`, `gradle`, and the JDK tools directly. For an existing shell or a noninteractive Bash script, load the same environment explicitly.
+Open a new Bash session after deployment. To load the same tools in an existing shell or a Bash script, run the following.
 
 ```bash
 source "$HOME/.config/dev-environment/environment.sh"
@@ -107,14 +95,18 @@ rustc --version
 cargo --version
 ```
 
-Go uses a verified, build-tested installation under `~/.local/share/go`. The `current` link selects it and `GOTOOLCHAIN=local` keeps that compiler in use. Rustup installs a minimal toolchain with Cargo and the standard library. Existing `rust-toolchain.toml` files and project overrides keep working. `build-essential` supplies the native linker. `~/go/bin` and `~/.cargo/bin` are on the development user's PATH.
-
-Bash loads the shared environment from `.profile`, `.bashrc`, and existing Bash login files. Noninteractive SSH adds `~/.local/bin` early so Moshi can find Herdr. Give services and scheduled jobs an explicit environment.
+- Go uses `~/.local/share/go/current`. With `GOTOOLCHAIN=local`, Go uses that compiler even if a project requests a newer one. The build may then require a Go update.
+- Rustup installs Rust, Cargo and the standard library. Project overrides such as `rust-toolchain.toml` still apply.
+- Bash includes `~/go/bin` and `~/.cargo/bin` on PATH. Noninteractive SSH also includes `~/.local/bin` so Moshi can find Herdr. Give services and scheduled jobs an explicit environment.
 
 ### Keep Moshi sessions associated with their terminals
 
-In interactive Bash, `codex` and `codex resume` use `--no-daemon` so Moshi can associate them with the right terminal. Use `command codex` when you want the shared server. [Using Herdr with Moshi](herdr.md)
+In interactive Bash, `codex` and `codex resume` use `--no-daemon` so Moshi can associate them with the right terminal. Use `command codex` for the shared server. [Using Herdr with Moshi](herdr.md)
 
-## Versions and updates
+## Account onboarding
 
-Most tool versions and installer checksums live in the host defaults. Review a changed installer before changing its checksum. Moshi installs the current verified release on a fresh host and keeps its own updater. APT follows the distribution's package sources. [Update procedure](updates.md)
+After deployment, follow [first login](first-login.md) or go straight to a task.
+
+- <a name="authorize-clickup-mcp"></a>[Authorize ClickUp MCP](first-login.md#authorize-clickup-mcp)
+- <a name="pair-moshi-with-the-qr-code"></a>[Pair Moshi with the QR code](first-login.md#pair-moshi-with-the-qr-code)
+- <a name="approve-tokeneconomizer-hooks"></a>[Approve TokenEconomizer hooks](first-login.md#approve-tokeneconomizer-hooks)

@@ -50,4 +50,4 @@ After the first plugin session, run either command from a project shell to chang
 
 Review the upstream commit, change `tokeneconomizer_revision` in the [role defaults](../roles/tokeneconomizer/defaults/main.yml), and run the [tool integration tests](development.md#verification). Package files and executable modes are compared across runs. An unrelated marketplace registration stops installation. Check mode previews local setup without installing the plugin.
 
-The repository tests the bundle and hook payloads with the pinned Codex CLI and synthetic inputs. They do not make paid judge calls or measure savings. Keep the compatibility check when updating either pin.
+The repository tests the bundle and hook payloads with the selected Codex CLI and synthetic inputs. They do not make paid judge calls or measure savings. Keep the compatibility check when updating Codex or the plugin.
