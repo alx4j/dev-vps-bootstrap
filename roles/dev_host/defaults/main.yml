@@ -74,7 +74,8 @@ dev_host_bun_checksums:
   x86_64: sha256:e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76
   aarch64: sha256:baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
 # Fail closed if a mutable upstream installer changes before review.
-dev_host_sdkman_installer_checksum: sha256:af65b33eed01d4fce1beb189a91710f6f22c543eb6fa82df99deddacbc399375
+# SDKMAN CLI 5.24.1 and native 0.8.1 with ci=true and rcupdate=false.
+dev_host_sdkman_installer_checksum: sha256:48c9776546188a211316b6e8245eb27dc27e003fd2bbab5b3713995b9c4a0609
 dev_host_codex_installer_checksum: sha256:5a8eea5c3716b555fd8e539db7e5b0e7470bcee5693191b4758a0de373624a70
 dev_host_moshi_architectures:
   x86_64: x86_64
