@@ -50,6 +50,7 @@ def main():
     password = secrets.token_urlsafe(32)
     initial_password = secrets.token_urlsafe(32)
     sudo_password = secrets.token_urlsafe(32)
+    delivery_password = secrets.token_urlsafe(32)
     second_password = secrets.token_urlsafe(32)
     third_password = secrets.token_urlsafe(32)
     sudo_user = "configuredadmin"
@@ -57,7 +58,7 @@ def main():
         subprocess.run(["useradd", "-m", "-s", "/bin/bash", "-G", "sudo", admin], check=True)
     subprocess.run(
         ["chpasswd"], input=(f"root:{password}\ninitialadmin:{initial_password}\n"
-                            f"secondadmin:{second_password}\nthirdadmin:{third_password}\n"),
+                            f"secondadmin:{delivery_password}\nthirdadmin:{third_password}\n"),
         text=True, check=True, capture_output=True,
     )
     sudo_policy = Path("/etc/sudoers.d/initialadmin-test")
@@ -77,6 +78,7 @@ def main():
         # Exercise the actual bootstrap user/escalation expressions while the
         # fixture limits remote work to account tasks supported by containers.
         bootstrap = yaml.safe_load((source / "bootstrap.yml").read_text())[0]
+        fixture[0]["gather_facts"] = bootstrap["gather_facts"]
         fixture[0]["vars"] = bootstrap["vars"]
         fixture[0]["become"] = bootstrap["become"]
         (root / "bootstrap.yml").write_text(yaml.safe_dump(fixture, sort_keys=False))
@@ -157,7 +159,8 @@ def main():
                     text=True, capture_output=True, timeout=120,
                 )
                 output = result.stdout + result.stderr
-                credentials = [password, initial_password, second_password, third_password, sudo_password, private_key]
+                credentials = [password, initial_password, delivery_password, second_password,
+                               third_password, sudo_password, private_key]
                 report = job_output.read_text() if github and job_output.exists() else ""
                 assert all(value not in output + report for value in credentials), "Credential appeared in output"
                 retained = [runtime / "vps-deploy-key"] if overrides.get("GENERATED_KEY") == "true" else []
@@ -306,9 +309,20 @@ def main():
             event_file.write_text(json.dumps(event))
             output = deploy(False, github=True, stage="access", VERIFIED_HOST=verified)
             assert "Initial login" in output and "bootstrap_user" in output, output
+            # OVHcloud forces a password change on first login. Match the production
+            # SSH pipelining setting so Ansible preserves the PAM warning.
+            subprocess.run(["chage", "-d", "0", "secondadmin"], check=True)
+            event["inputs"]["bootstrap_password"] = delivery_password
+            event_file.write_text(json.dumps(event))
+            output = deploy(False, github=True, stage="access", VERIFIED_HOST=verified, ANSIBLE_PIPELINING="True")
+            assert "password change in KVM" in output and "new password in bootstrap_password" in job_output.read_text()
+            assert password_status("secondadmin") == "P"
+            assert sudo_user not in {user.pw_name for user in pwd.getpwall()}
+            # Simulate the console password change and a new workflow dispatch.
+            subprocess.run(["chpasswd"], input=f"secondadmin:{second_password}\n", text=True, check=True, capture_output=True)
             event["inputs"]["bootstrap_password"] = second_password
             event_file.write_text(json.dumps(event))
-            output = deploy(github=True, stage="access", VERIFIED_HOST=verified)
+            output = deploy(github=True, stage="access", VERIFIED_HOST=verified, ANSIBLE_PIPELINING="True")
             assert "Establishing development access" in output, output
             assert "used=true" in job_output.read_text() and "account=Created" in job_output.read_text()
             assert password_status("secondadmin") == "L"

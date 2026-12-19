@@ -22,7 +22,7 @@ on:
         default: debian
         required: false
       bootstrap_password:
-        description: Temporary initial password (retained in event data, requires host fingerprint)
+        description: On OVHcloud use the new admin password you set in KVM. Requires fingerprint. GitHub retains this input.
         type: string
         required: false
       sudo_user:

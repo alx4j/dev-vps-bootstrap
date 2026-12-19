@@ -604,6 +604,8 @@ class SetupSequenceTests(unittest.TestCase):
             (4, "Permission denied (publickey,password).", True, "bootstrap_user"),
             (4, "Permission denied (publickey).", True, "only public key"),
             (4, "Password change required", True, "password change"),
+            (2, "WARNING: Your password has expired.", True, "new password in bootstrap_password"),
+            (2, "You are required to change your password immediately", True, "in KVM"),
             (4, "Host key verification failed", True, "Ed25519"),
             (4, "Connection refused", True, "firewall"),
             (2, "Incorrect sudo password", True, "sudo privileges"),

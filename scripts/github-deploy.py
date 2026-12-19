@@ -302,8 +302,10 @@ def initial_login_error(result, password_supplied):
     diagnostic = (result.stdout + result.stderr).lower()
     if "host key verification failed" in diagnostic or "host identification has changed" in diagnostic:
         return "SSH host key changed. Verify the current Ed25519 fingerprint in the provider console."
-    if "password has expired" in diagnostic or "password change" in diagnostic:
-        return "Complete the required password change in KVM and use the new temporary password."
+    if any(text in diagnostic for text in ("password has expired", "password change required",
+                                             "password change is required", "required to change your password")):
+        return ("Complete the required password change in KVM. Sign in again, then start a new Deploy VPS "
+                "run with the new password in bootstrap_password and the verified fingerprint.")
     if result.returncode == 4:
         if "permission denied" in diagnostic:
             if not password_supplied:

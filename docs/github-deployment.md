@@ -4,7 +4,7 @@ Use **Actions → Deploy VPS** for first setup and later updates. GitHub runs An
 
 | Task | What to enter with the default account and port |
 | --- | --- |
-| New or reinstalled OVHcloud VPS | Address, current Ed25519 host fingerprint from KVM and temporary `debian` password. Optionally add a personal public key. |
+| New or reinstalled OVHcloud VPS | Address, current Ed25519 host fingerprint from KVM and the new `debian` password you set in KVM. Optionally add a personal public key. |
 | Update an existing VPS | Address or inventory alias. Leave the password and fingerprint blank. |
 | Authorize another device | Use [Upload public SSH key](#upload-a-public-ssh-key) with the account, address and personal public key. |
 
@@ -57,16 +57,18 @@ Wait for the active deployment to finish before changing shared settings. The wo
 
 ### OVHcloud Debian 13
 
-1. Order a Debian 13 VPS with initial password access. Confirm that SSH is reachable from GitHub-hosted runners. Keep provider rescue access available. Use the username and password link in the delivery email. The Debian username is usually `debian`.
-2. In OVHcloud Control Panel, select **Bare Metal Cloud → Virtual private servers → your VPS**. In the overview or **General information** tab, open **…** beside the VPS name and select **KVM**. Log in to the installed system. Complete any mandatory first-login password change here. OVHcloud may close the session. Reconnect in KVM with the new password. [OVHcloud first connection](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/starting_with_a_vps/guide.en-gb.md) · [KVM guide](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/using_kvm_for_vps/guide.en-gb.md)
-3. In this trusted console run the following command and copy the `SHA256:…` field including its prefix. On mobile you can also paste the whole single line ending in `(ED25519)`.
+1. Order a Debian 13 VPS with initial password access. Confirm that SSH is reachable from GitHub-hosted runners and keep provider rescue access available.
+2. In OVHcloud Control Panel, select **Bare Metal Cloud → Virtual private servers → your VPS**. In the overview or **General information** tab, open **…** beside the VPS name and select **KVM**. [KVM guide](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/using_kvm_for_vps/guide.en-gb.md)
+3. Sign in as `debian` with the temporary password from the email link. Use that password only in KVM. At the password change prompt, enter the current password if asked, then choose and confirm a unique new password for this setup. Keep it separate from `SUDO_PASSWORD`.
+4. [OVHcloud closes the first session after the change](https://github.com/ovh/docs/blob/develop/pages/bare_metal_cloud/virtual_private_servers/starting_with_a_vps/guide.en-gb.md). Reconnect in KVM as `debian` with the **new** password. If you already changed it, start here.
+5. In this trusted console run the following command and copy the `SHA256:…` field including its prefix. On mobile you can also paste the whole single line ending in `(ED25519)`.
 
    ```bash
    ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256
    ```
 
-4. Use the **current** password for `debian` in the form below. Ansible uses it for the initial SSH login and, when needed, sudo. An expired password or an SSH service that rejects passwords requires provider-side attention. For separate initial SSH and sudo passwords use [local bootstrap](development.md#bootstrap-and-apply).
-5. If you need custom integration settings, [register the server](#add-another-server) before deploying. An unlisted manual address uses role defaults. The workflow never edits inventory.
+6. Enter the **new** password in `bootstrap_password` below. Ansible uses it for SSH and, when needed, sudo. This workflow cannot answer interactive password change prompts. For separate initial SSH and sudo passwords use [local bootstrap](development.md#bootstrap-and-apply).
+7. If you need custom integration settings, [register the server](#add-another-server) before deploying. An unlisted manual address uses role defaults. The workflow never edits inventory.
 
 ### Run Deploy VPS
 
@@ -77,7 +79,7 @@ Open **Actions → Deploy VPS → Run workflow** on the default branch.
 | `server_address` | One IPv4 address, unbracketed IPv6 address, DNS name or inventory alias. Omit the user, port and SSH options. |
 | `ssh_port` | Leave blank for inventory → `ANSIBLE_SSH_PORT` → 22. Enter 1–65535 to override this run only. |
 | `bootstrap_user` | `debian` by default. Other providers may use `ubuntu` or `root`. |
-| `bootstrap_password` | Current temporary administrator password for initial login only. Requires `host_fingerprint`. Use one line without surrounding whitespace. It must differ from `SUDO_PASSWORD`. GitHub retains this field in event data. |
+| `bootstrap_password` | Current administrator password for setup only. On OVHcloud, enter the password you set in KVM. Requires `host_fingerprint`. Use one line without surrounding whitespace. It must differ from `SUDO_PASSWORD`. GitHub retains this field in event data. |
 | `sudo_user` | `dev` by default. Choose a non-root user distinct from the initial password login. |
 | `host_fingerprint` | Current Ed25519 SHA256 value from the trusted console for a new or reinstalled server. Entering it authorizes replacement of the saved key for this endpoint after an exact match. |
 | `user_public_key` | Optional OpenSSH public key from your SSH app or workstation. Supply only the public part. |
@@ -148,6 +150,7 @@ Start a **new** Deploy VPS run so you can supply the right inputs for the curren
 | --- | --- |
 | Fingerprint or network check | Confirm the address, DNS, port, firewall and installed system's Ed25519 key in KVM. Never accept a key from the failed scan. |
 | GitHub settings | Check token expiration, organization approval, permissions and the `development` environment. Start a fresh run with the verified fingerprint. Already saved keys are reused. |
+| Password change required | Complete the change in KVM, reconnect as `debian` and start a fresh run with the new password and verified fingerprint. **Re-run jobs** reuses the old inputs. |
 | Initial administrator rejected the deployment key | A newly generated key is not installed on a fresh VPS. Supply the current `bootstrap_password` for `bootstrap_user` and the verified fingerprint. The development account's `SUDO_PASSWORD` cannot log in as `debian`. |
 | Initial login or account creation | Verify the current initial password, SSH password access and sudo privileges. Use the same development account. Existing passwords are preserved even when key installation was interrupted. |
 | Development SSH works but sudo fails | Check the current sudo method and, if needed, `SUDO_PASSWORD`. Repair sudo through a trusted administrator or rescue console. A sudo failure never triggers initial login. |
