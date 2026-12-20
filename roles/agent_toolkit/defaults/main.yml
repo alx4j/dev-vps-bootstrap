@@ -9,6 +9,7 @@ agent_toolkit_github_secret: GITHUB_TOKEN
 agent_toolkit_manage_instructions: true
 agent_toolkit_plugins:
   - common
+  - engineering
   - game-development
   - infrastructure
   - productivity
