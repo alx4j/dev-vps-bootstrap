@@ -1,6 +1,6 @@
 # Give Codex the same skills on every VPS
 
-Bootstrap installs a shared set of Codex plugins and global instructions for the development account. The default toolkit is `alx4j/alx4j-agent-toolkit`. Its four plugin packages are `common`, `game-development`, `infrastructure`, and `productivity`.
+Bootstrap installs Codex plugins and global instructions from `alx4j/alx4j-agent-toolkit` for the development account. The default selection includes the `engineering` plugin, which provides the `git-expert` skill.
 
 ## 1. Choose the source and plugins
 
@@ -14,12 +14,15 @@ agent_toolkit_manage_instructions: true
 agent_toolkit_owner: alx4j
 agent_toolkit_plugins:
   - common
+  - engineering
   - game-development
   - infrastructure
   - productivity
 ```
 
-Set `agent_toolkit_owner` to the authenticated GitHub user. By default the role looks for `alx4j-agent-toolkit` under that owner. Set `agent_toolkit_repository` for a different compatible SSH repository. Keep `common` in the selection. Codex 0.169.0 needs the toolkit's `.codex-plugin/plugin.json` compatibility manifests. For a host without a suitable toolkit, set `agent_toolkit_enabled: false` before bootstrap. [Role defaults](../roles/agent_toolkit/defaults/main.yml)
+If you set `agent_toolkit_plugins` in inventory, your list replaces the defaults. Keep `common` in the list and include `engineering` if you want `git-expert`.
+
+Set `agent_toolkit_owner` to the authenticated GitHub user. By default the role looks for `alx4j-agent-toolkit` under that owner. Set `agent_toolkit_repository` for a different compatible SSH repository. Codex 0.169.0 needs the toolkit's `.codex-plugin/plugin.json` compatibility manifests. For a host without a suitable toolkit, set `agent_toolkit_enabled: false` before bootstrap. [Role defaults](../roles/agent_toolkit/defaults/main.yml)
 
 ## 2. Install and use the toolkit
 

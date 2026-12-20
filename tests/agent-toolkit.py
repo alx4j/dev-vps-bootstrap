@@ -11,7 +11,7 @@ import tempfile
 
 import yaml
 
-from test_agent_toolkit import fixture
+from test_agent_toolkit import DEFAULT_PLUGINS, fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def commit(path, message):
 with tempfile.TemporaryDirectory(prefix="agent-toolkit-") as directory:
     temporary = Path(directory)
     upstream = temporary / "upstream"
-    fixture(upstream, ("common", "game-development", "infrastructure", "productivity"))
+    fixture(upstream)
     shutil.copytree(ROOT / "roles/doppler_secrets/files/skill", upstream / "plugins/common/skills/doppler-secrets")
     command("git", "init", "-q", "-b", "main", upstream)
     commit(upstream, "initial toolkit")
@@ -94,8 +94,8 @@ with tempfile.TemporaryDirectory(prefix="agent-toolkit-") as directory:
     backups = HOME / ".local/share/agent-toolkit-backups"
     assert any(path.read_text() == "Existing fixture instructions\n" for path in backups.glob("*/AGENTS.md"))
     assert any(path.read_text() == "Keep this customization\n" for path in backups.glob("*/doppler-secrets/customization.txt"))
-    before = {name: (cache / name / "0.1.0/plugin.json").stat().st_mtime_ns
-              for name in ("common", "game-development", "infrastructure", "productivity")}
+    assert (cache / "engineering/0.1.0/skills/git-expert/SKILL.md").is_file()
+    before = {name: (cache / name / "0.1.0/plugin.json").stat().st_mtime_ns for name in DEFAULT_PLUGINS}
     apply(unchanged=True)
     assert all((cache / name / "0.1.0/plugin.json").stat().st_mtime_ns == modified for name, modified in before.items())
     for name in ("plugin.json", ".codex-plugin/plugin.json"):

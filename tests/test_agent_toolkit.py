@@ -9,25 +9,29 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PLUGINS = ["common", "engineering", "game-development", "infrastructure", "productivity"]
 SPEC = importlib.util.spec_from_file_location("agent_toolkit", ROOT / "roles/agent_toolkit/files/install.py")
 TOOLKIT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(TOOLKIT)
 
 
-def fixture(checkout, names=("common", "infrastructure")):
+def fixture(checkout):
     (checkout / ".agents/plugins").mkdir(parents=True)
     entries = []
-    for name in names:
+    for name in DEFAULT_PLUGINS:
         plugin = checkout / "plugins" / name
         (plugin / ".codex-plugin").mkdir(parents=True)
-        (plugin / "skills" / name).mkdir(parents=True)
+        skill = "git-expert" if name == "engineering" else name
+        (plugin / "skills" / skill).mkdir(parents=True)
         manifest = {"name": name, "version": "0.1.0", "description": "Fixture plugin", "skills": "./skills"}
         for path in (plugin / "plugin.json", plugin / ".codex-plugin/plugin.json"):
             path.write_text(json.dumps(manifest))
-        (plugin / "skills" / name / "SKILL.md").write_text(
-            f"---\nname: {name}\ndescription: Fixture skill\n---\nFixture contents\n")
+        (plugin / "skills" / skill / "SKILL.md").write_text(
+            f"---\nname: {skill}\ndescription: Fixture skill\n---\nFixture contents\n")
         entries.append({"name": name, "source": {"source": "local", "path": f"./plugins/{name}"},
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}})
     (checkout / ".agents/plugins/marketplace.json").write_text(json.dumps({"name": TOOLKIT.MARKETPLACE, "plugins": entries}))
@@ -73,6 +77,27 @@ class ToolkitTests(unittest.TestCase):
         installer = TOOLKIT.Installer(self.checkout, self.home, ["common", "infrastructure"], manage_instructions)
         with patch.object(installer, "cli", side_effect=self.cli):
             return installer.run()
+
+    def run_installer(self, *args):
+        with (
+            patch("sys.argv", ["install.py", "--checkout", str(self.checkout), *args]),
+            patch("os.getuid", return_value=1000),
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(TOOLKIT.Installer, "cli", side_effect=self.cli),
+        ):
+            return TOOLKIT.main()
+
+    def test_role_and_standalone_defaults_install_git_expert(self):
+        defaults = yaml.safe_load((ROOT / "roles/agent_toolkit/defaults/main.yml").read_text())
+        self.assertEqual(defaults["agent_toolkit_plugins"], DEFAULT_PLUGINS)
+        self.assertEqual(self.run_installer()["installed"], DEFAULT_PLUGINS)
+        self.assertTrue((self.cache("engineering") / "skills/git-expert/SKILL.md").is_file())
+
+    def test_explicit_selection_stays_unchanged_until_switching_to_defaults(self):
+        previous = [name for name in DEFAULT_PLUGINS if name != "engineering"]
+        self.assertEqual(self.run_installer("--plugins", json.dumps(previous))["installed"], previous)
+        self.assertEqual(self.run_installer()["installed"], ["engineering"])
+        self.assertFalse(self.run_installer()["changed"])
 
     def test_install_then_rerun_without_rewriting_packages(self):
         result = self.install()

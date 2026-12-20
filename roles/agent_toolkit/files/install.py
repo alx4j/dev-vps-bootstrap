@@ -201,7 +201,7 @@ def main():
     parser.add_argument("--prepare-checkout", action="store_true")
     parser.add_argument("--repository")
     parser.add_argument("--ssh-options", default="[]")
-    parser.add_argument("--plugins", default='["common", "game-development", "infrastructure", "productivity"]')
+    parser.add_argument("--plugins", default='["common", "engineering", "game-development", "infrastructure", "productivity"]')
     parser.add_argument("--manage-instructions", choices=("yes", "no"), default="yes")
     args = parser.parse_args()
     if os.getuid() == 0:
